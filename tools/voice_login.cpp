@@ -29,9 +29,9 @@
 // Run with:
 //   voice_login.exe
 //
-// VIVOX_TICKET_HOST defaults to this deployment's ticket_service (see
-// kDefaultTicketHost below). Set the VIVOX_TICKET_HOST/VIVOX_TICKET_PORT
-// environment variables only to override it (e.g. for a second server).
+// VIVOX_TICKET_HOST must be set explicitly for this legacy standalone helper.
+// The community launcher instead receives the HTTPS service URL from its signed
+// manifest entry and does not use this helper's environment configuration.
 //
 // winsock2.h must come before anything that pulls in windows.h (winhttp
 // headers), same reason as ticket_service/main.cpp.
@@ -57,13 +57,6 @@
 #pragma comment(lib, "user32.lib")
 
 namespace {
-
-// This project's own deployed ticket_service (Contabo VPS running
-// ticket_service.exe behind Caddy's automatic HTTPS, using the free sslip.io
-// wildcard-DNS service so a real certificate can be issued without owning a
-// domain). Update this and rebuild if the ticket service ever moves to a
-// different VPS/IP, same as RELAY_HOST in src\client_installer.cpp.
-constexpr const char* kDefaultTicketHost = "45-66-136-15.sslip.io";
 
 std::wstring widen(const std::string& text) { return ticket_service::widen_utf8(text); }
 
@@ -796,13 +789,18 @@ bool enroll_ticket(const std::wstring& ticket_host, unsigned short ticket_port, 
 }
 
 bool renew_voice_ticket(const std::wstring& master_host, const std::string& access_token, std::string& error) {
+	const std::string ticket_host_text = env_or("VIVOX_TICKET_HOST", std::string());
+	if (ticket_host_text.empty()) {
+		error = "VIVOX_TICKET_HOST is required for standalone voice enrollment";
+		return false;
+	}
+	const std::wstring ticket_host = widen(ticket_host_text);
+	const unsigned short ticket_port = env_port_or("VIVOX_TICKET_PORT", 443);
 	std::string enroll_code;
 	if (!mint_exchange_code(master_host, access_token, enroll_code, error)) {
 		error = "could not obtain the voice enrollment code: " + error;
 		return false;
 	}
-	const std::wstring ticket_host = widen(env_or("VIVOX_TICKET_HOST", kDefaultTicketHost));
-	const unsigned short ticket_port = env_port_or("VIVOX_TICKET_PORT", 443);
 	std::vector<std::uint8_t> ticket_bytes;
 	voice_relay::secure::Key relay_key{};
 	bool enrolled = enroll_ticket(ticket_host, ticket_port, enroll_code, ticket_bytes, relay_key, error);

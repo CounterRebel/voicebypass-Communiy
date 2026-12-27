@@ -121,6 +121,14 @@ int main() {
 	enrollment_response = "{\"ticket\":\"" + std::string(voice_relay::Ticket::encoded_size * 2, '1') +
 		"\",\"relay_key\":\"" + std::string(64, '2') + "\"}";
 	reset();
+	check(_putenv_s("VIVOX_TICKET_HOST", "") == 0 &&
+		!renew_voice_ticket(L"test.invalid", "test-access-token", error) &&
+		error == "VIVOX_TICKET_HOST is required for standalone voice enrollment" && calls.empty(),
+		"standalone enrollment has no compiled ticket-service fallback");
+	check(_putenv_s("VIVOX_TICKET_HOST", "voice.ut4convergence.com") == 0,
+		"owned ticket-service host is configured for legacy helper tests");
+	error.clear();
+	reset();
 	check(refresh_login(L"test.invalid", "Basic test", error), "automatic refresh renews both voice and game credentials");
 	check(calls == std::vector<std::string>{"login", "enrollment-code", "enroll", "game-code"},
 		"voice enrollment completes before the game exchange code is created");

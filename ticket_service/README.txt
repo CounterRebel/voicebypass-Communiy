@@ -141,9 +141,13 @@ tools\voice_login.cpp is a standalone CLI tool (built the same way as this
 service -- see its header comment for the exact cl.exe command) that a
 player runs once:
 
-	set VIVOX_TICKET_HOST=<host where this service is reachable>
+	set VIVOX_TICKET_HOST=voice.ut4convergence.com
 	set VIVOX_TICKET_PORT=443          (optional, default 443)
 	voice_login.exe
+
+The standalone helper deliberately has no compiled ticket-service fallback.
+The community launcher does not use this setting; it accepts the HTTPS service
+URL only from the verified signed Convergence manifest entry.
 
 It prompts for the player's UT4 username and password (password input is
 not echoed to the console), logs in, enrolls a ticket with this service,

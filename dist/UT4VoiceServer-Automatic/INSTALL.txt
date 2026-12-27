@@ -11,9 +11,10 @@ Set-ExecutionPolicy -Scope Process Bypass -Force; & "$env:USERPROFILE\Desktop\UT
 The installer generates two independent random credentials, keeps them in
 an administrator/SYSTEM-only ProgramData folder, and preserves them on reruns.
 It starts the encrypted relay (TCP 52020), loopback ticket service (8743),
-and Caddy HTTPS proxy (TCP 443) as automatic startup tasks. Caddy is downloaded
-with SHA512 verification against the release checksum file. Certificate
-issuance uses TLS-ALPN on 443; no inbound 80 rule is required.
+and Caddy HTTPS proxy for voice.ut4convergence.com (TCP 443) as automatic
+startup tasks. The owned domain's DNS record must point at this VPS. Caddy is
+downloaded with SHA512 verification against the release checksum file.
+Certificate issuance uses TLS-ALPN on 443; no inbound 80 rule is required.
 
 A separate SYSTEM task (UT4 Voice Server Log Cleanup) clears relay.log,
 relay-error.log, ticket_service.log, ticket_service-error.log, and the Caddy

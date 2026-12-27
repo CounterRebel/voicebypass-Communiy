@@ -1,10 +1,8 @@
 #Requires -RunAsAdministrator
 # Installs ticket_service (the per-account auto-auth ticket issuer) on this
-# VPS, fronted by automatic, publicly-trusted HTTPS via Caddy -- no manual
-# certificate and no domain purchase required. It uses this VPS's own public
-# IPv4 address with the free sslip.io wildcard-DNS service (e.g. a VPS at
-# 203.0.113.5 becomes 203-0-113-5.sslip.io, which already resolves to that
-# IP with no DNS setup needed) so Let's Encrypt can issue a real certificate.
+# VPS, fronted by automatic, publicly-trusted HTTPS via Caddy. The owned
+# voice.ut4convergence.com DNS record must point at this VPS before installation
+# so Caddy can issue and renew its certificate.
 #
 # ticket_service.exe itself only ever listens on 127.0.0.1 -- it is never
 # reachable except through Caddy's TLS front door.
@@ -25,6 +23,7 @@ $caddyExecutable = Join-Path $caddyDirectory 'caddy.exe'
 $caddyfile = Join-Path $caddyDirectory 'Caddyfile'
 $caddyLogFile = Join-Path $caddyDirectory 'caddy.log'
 $caddyTaskName = 'UT4 Voice Ticket Service TLS Proxy'
+$hostName = 'voice.ut4convergence.com'
 $caddyDownloadUrl = 'https://github.com/caddyserver/caddy/releases/download/v2.8.4/caddy_2.8.4_windows_amd64.zip'
 
 if (-not (Test-Path -LiteralPath $serviceSource)) {
@@ -90,14 +89,8 @@ if (-not (Test-Path -LiteralPath $caddyExecutable)) {
 	throw "Caddy did not extract correctly into $caddyDirectory"
 }
 
-$publicIp = (Invoke-RestMethod -Uri 'https://api.ipify.org').Trim()
-if ($publicIp -notmatch '^\d{1,3}(\.\d{1,3}){3}$') {
-	throw "Could not determine this VPS's public IPv4 address (got '$publicIp')."
-}
-$sslipHost = ($publicIp -replace '\.', '-') + '.sslip.io'
-
 $caddyfileContent = @"
-$sslipHost {
+$hostName {
 	reverse_proxy 127.0.0.1:$ticketPort
 }
 "@
@@ -135,7 +128,7 @@ $httpsUp = $false
 for ($attempt = 0; $attempt -lt 30 -and -not $httpsUp; $attempt++) {
 	Start-Sleep -Seconds 2
 	try {
-		Invoke-WebRequest -Uri "https://$sslipHost/enroll" -Method Post -Body '{}' -ContentType 'application/json' -UseBasicParsing -TimeoutSec 5 | Out-Null
+		Invoke-WebRequest -Uri "https://$hostName/enroll" -Method Post -Body '{}' -ContentType 'application/json' -UseBasicParsing -TimeoutSec 5 | Out-Null
 		$httpsUp = $true
 	} catch [System.Net.WebException] {
 		# A 400 (missing exchange_code) means TLS + the proxy + the service are all working; keep it.
@@ -151,13 +144,13 @@ if ($httpsUp) {
 } else {
 	Write-Host "Installed, but could not yet confirm HTTPS is reachable. Check $caddyLogFile and $logFile." -ForegroundColor Yellow
 }
-Write-Host "Public endpoint: https://$sslipHost/enroll"
+Write-Host "Public endpoint: https://$hostName/enroll"
 Write-Host "Install folder: $installDirectory"
 Write-Host "Ticket service log: $logFile"
 Write-Host "Caddy (TLS proxy) log: $caddyLogFile"
 Write-Host ''
 Write-Host 'On every player machine that runs tools/voice_login.exe, set:' -ForegroundColor Cyan
-Write-Host "  setx VIVOX_TICKET_HOST $sslipHost"
+Write-Host "  setx VIVOX_TICKET_HOST $hostName"
 Write-Host '(VIVOX_TICKET_PORT defaults to 443, so it does not need to be set.)'
 Write-Host ''
 Write-Host 'If this VPS has a Contabo cloud firewall assigned (separate from Windows' -ForegroundColor Yellow
