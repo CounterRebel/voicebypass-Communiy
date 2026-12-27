@@ -23,8 +23,13 @@ int main() {
 	ticket.expires_at_unix = unix_time_now() + 9;
 	std::vector<std::uint8_t> bytes;
 	std::string error;
+	secure::Key account_transport{};
 	Server server;
-	if (!issue_ticket(signing, ticket, bytes, error) || !TicketStore::save(bytes, error) || !server.start(0, error)) {
+	if (!issue_ticket(signing, ticket, bytes, error) ||
+		!secure::derive_account_transport_key(signing, ticket.account_id, account_transport, error) ||
+		!TicketStore::save(bytes, error) ||
+		!TicketStore::save(std::vector<std::uint8_t>(account_transport.begin(), account_transport.end()), error,
+			secure::enrolled_key_path()) || !server.start(0, error)) {
 		std::fprintf(stderr, "test setup failed: %s\n", error.c_str());
 		return 1;
 	}
@@ -80,6 +85,8 @@ int main() {
 	ok = ok && pump(200);
 	check(ok && server.connection_count() == 0, "stopping the bridge releases the relay connection");
 	server.close();
-	if (!TicketStore::clear()) { std::fprintf(stderr, "could not remove test ticket\n"); ++failures; }
+	if (!TicketStore::clear() || !TicketStore::clear(secure::enrolled_key_path())) {
+		std::fprintf(stderr, "could not remove test credentials\n"); ++failures;
+	}
 	return failures ? 1 : 0;
 }

@@ -21,16 +21,14 @@ void check(bool value, const char* text) {
 }
 
 int main() {
-	// Isolate from any enrolled relay key on this machine so the test's own
-	// VIVOX_RELAY_KEY is what actually gets used (enrolled keys take priority).
+	// Isolate from any enrolled relay key on this machine so the derived
+	// account-bound keys below are the only credentials that can match.
 	char directory[MAX_PATH]{};
 	char temporary[MAX_PATH]{};
 	if (!GetTempPathA(MAX_PATH, directory) || !GetTempFileNameA(directory, "obs", 0, temporary)) return 1;
 	if (!DeleteFileA(temporary) || !CreateDirectoryA(temporary, nullptr)) return 1;
 	if (_putenv_s("LOCALAPPDATA", temporary) != 0) return 1;
 
-	secure::Key transport{};
-	transport.fill(11);
 	secure::Key signing{};
 	signing.fill(22);
 	AccountId observer_account{};
@@ -43,7 +41,16 @@ int main() {
 	std::string error;
 	std::uint64_t monotonic_ms = 100;
 
-	SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(transport.data(), transport.size()).c_str());
+	// Once VIVOX_TICKET_KEY is configured, every connection -- players and
+	// observer alike -- must derive its own account-bound transport key from
+	// it; a shared VIVOX_RELAY_KEY no longer authenticates the handshake.
+	auto account_key = [&](const AccountId& account) {
+		secure::Key derived{};
+		bool derived_ok = secure::derive_account_transport_key(signing, account, derived, error);
+		check(derived_ok, "account transport key derivation succeeds");
+		return derived;
+	};
+
 	SetEnvironmentVariableA("VIVOX_TICKET_KEY", ticket_service::hex_encode(signing.data(), signing.size()).c_str());
 	SetEnvironmentVariableA("VIVOX_OBSERVER_PORT", "0");
 	SetEnvironmentVariableA("VIVOX_OBSERVER_ACCOUNT_ID",
@@ -56,8 +63,10 @@ int main() {
 	check(ok, "observer listener binds to its own dedicated port");
 
 	Session sender, recipient;
-	ok = ok && sender.connect("127.0.0.1", server.port(), transport, error) &&
-		recipient.connect("127.0.0.1", server.port(), transport, error);
+	sender.bind_account(red);
+	recipient.bind_account(blue);
+	ok = ok && sender.connect("127.0.0.1", server.port(), account_key(red), error) &&
+		recipient.connect("127.0.0.1", server.port(), account_key(blue), error);
 	Client observer;
 	auto pump = [&] { return server.tick(1, error) && sender.tick(1, error) && recipient.tick(1, error) &&
 		(observer.state() == Client::State::disconnected || observer.tick(1, error)); };
@@ -103,7 +112,8 @@ int main() {
 	impostor_ticket.expires_at_unix = unix_time_now() + 60;
 	std::vector<std::uint8_t> impostor_bytes;
 	bool rejected_ok = ok && issue_ticket(signing, impostor_ticket, impostor_bytes, error);
-	rejected_ok = rejected_ok && observer.connect_loopback(server.observer_port(), transport, error);
+	observer.bind_account(impostor_account);
+	rejected_ok = rejected_ok && observer.connect_loopback(server.observer_port(), account_key(impostor_account), error);
 	for (int i = 0; rejected_ok && i < 2000 && observer.state() != Client::State::connected; ++i)
 		rejected_ok = server.tick(1, error) && observer.tick(1, error);
 	rejected_ok = rejected_ok && observer.enqueue(Frame{p::auth_ticket, impostor_bytes}, error);
@@ -122,7 +132,8 @@ int main() {
 	observer_ticket.expires_at_unix = unix_time_now() + 60;
 	std::vector<std::uint8_t> observer_bytes;
 	ok = ok && issue_ticket(signing, observer_ticket, observer_bytes, error);
-	ok = ok && observer.connect_loopback(server.observer_port(), transport, error);
+	observer.bind_account(observer_account);
+	ok = ok && observer.connect_loopback(server.observer_port(), account_key(observer_account), error);
 	for (int i = 0; ok && i < 2000 && observer.state() != Client::State::connected; ++i) ok = pump();
 	ok = ok && observer.enqueue(Frame{p::auth_ticket, observer_bytes}, error);
 	Frame challenge;
@@ -151,7 +162,11 @@ int main() {
 	}
 	check(ok && reissued && next_challenge.type == 0x11, "observer snapshot is applied and the server re-issues a fresh challenge");
 	ok = ok && sender.send_audio(audio, error) && wait_event(recipient, event);
-	check(ok && event.kind == SessionEvent::Kind::audio && event.audio.size() == audio.size() && event.audio[4] == 1,
+	// On an authenticated relay, the relay replaces the client-claimed name/ID
+	// fields (originally zero-length in `audio`) with the 32-char hex account ID
+	// twice (name slot, ID slot), so the sample byte now sits at 8 + 32 + 32.
+	check(ok && event.kind == SessionEvent::Kind::audio && event.audio.size() == audio.size() + 64 &&
+		event.audio[4] == 1 && event.audio[72] == 0xAA,
 		"authenticated production observer snapshot authorizes correctly-colored audio despite the sender's false claim");
 	check(ok && sender.connection_state() == Client::State::connected &&
 		recipient.connection_state() == Client::State::connected, "ordinary players stayed connected throughout observer setup");

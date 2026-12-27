@@ -31,7 +31,9 @@ int main() {
 	ticket.account_id.fill(5);
 	ticket.expires_at_unix = unix_time_now() + 60;
 	std::vector<std::uint8_t> bytes;
-	if (!issue_ticket(signing, ticket, bytes, error)) return 1;
+	secure::Key account_transport{};
+	if (!issue_ticket(signing, ticket, bytes, error) ||
+		!secure::derive_account_transport_key(signing, ticket.account_id, account_transport, error)) return 1;
 	{
 		std::ofstream file(path);
 		file << ticket_service::hex_encode(ticket.account_id.data(), ticket.account_id.size()) << '\n';
@@ -39,7 +41,8 @@ int main() {
 	Server server;
 	if (!server.start(0, error)) { std::fprintf(stderr, "%s\n", error.c_str()); return 1; }
 	Client client;
-	if (!client.connect_loopback(server.port(), transport, error)) { std::fprintf(stderr, "connect: %s\n", error.c_str()); return 1; }
+	client.bind_account(ticket.account_id);
+	if (!client.connect_loopback(server.port(), account_transport, error)) { std::fprintf(stderr, "connect: %s\n", error.c_str()); return 1; }
 	for (int i = 0; i < 2000 && client.state() != Client::State::connected; ++i)
 		if (!server.tick(1, error) || !client.tick(1, error)) { std::fprintf(stderr, "handshake: %s\n", error.c_str()); return 1; }
 	if (!client.enqueue(Frame{p::auth_ticket, bytes}, error)) { std::fprintf(stderr, "enqueue: %s\n", error.c_str()); return 1; }
@@ -52,7 +55,8 @@ int main() {
 	client.close();
 	server.close();
 	{ std::ofstream file(path, std::ios::trunc); }
-	if (!server.start(0, error) || !client.connect_loopback(server.port(), transport, error)) { std::fprintf(stderr, "restart: %s\n", error.c_str()); return 1; }
+	client.bind_account(ticket.account_id);
+	if (!server.start(0, error) || !client.connect_loopback(server.port(), account_transport, error)) { std::fprintf(stderr, "restart: %s\n", error.c_str()); return 1; }
 	for (int i = 0; i < 2000 && client.state() != Client::State::connected; ++i)
 		if (!server.tick(1, error) || !client.tick(1, error)) { std::fprintf(stderr, "second handshake: %s\n", error.c_str()); return 1; }
 	if (!client.enqueue(Frame{p::auth_ticket, bytes}, error)) { std::fprintf(stderr, "second enqueue: %s\n", error.c_str()); return 1; }

@@ -84,19 +84,46 @@ The detailed installation instructions are in the package `README.txt` files.
 ## Security model
 
 The relay does not accept application traffic until the client and server have
-completed a challenge-response handshake using `VIVOX_RELAY_KEY`. After that,
-all relay frames use AES-256-GCM with direction-specific keys, authenticated
-metadata, sequence numbers, tamper detection, and replay rejection.
-
-The relay key is a shared secret for the test group. It is not a UT4 account
-password and must not be committed to source control, posted publicly, or sent
-through an unsecured channel. If the key is exposed, generate a new one and
-restart the relay and all clients.
+completed a challenge-response handshake using an account-specific transport
+key derived by the ticket service after verified enrollment. The account ID is
+bound into the client hello; ticket-enabled relays derive the expected key from
+`VIVOX_TICKET_KEY` and reject legacy deployment-wide shared-key handshakes.
+After that, all relay frames use AES-256-GCM with direction-specific keys,
+authenticated metadata, sequence numbers, tamper detection, and replay
+rejection. One enrolled player therefore cannot authenticate as the relay to a
+different account or derive another player's session keys from observed nonces.
 
 Team and match claims are verified only when an operator deploys the trusted
 observer roster. Without that roster, production team routing fails closed;
 legacy client-declared routing is limited to the test-only compatibility path.
 See `relay\README.txt` for the trusted observer-roster deployment model and its limitations.
+
+### Access, abuse handling, and logging
+
+- **Access**: open to any UT4 account that completes enrollment (a valid game
+  login ticket); there is no separate allowlist or invite step.
+- **Abuse handling**: enforcement is at the relay operator's discretion via
+  `voice-bans.txt` (loaded by `relay/ban_list.h`). A banned account ID is
+  refused at enrollment, and an active Convergence session for an
+  already-connected banned account is closed after a signed-ticket status
+  check; unmodified UT4 is unaffected.
+- **Logging**: the relay writes a timestamped line per connect/disconnect
+  (connection id, the UT4 account id, and display name) to stdout and, for
+  the installed server, `C:\ProgramData\UT4VoiceRelay\relay.log`. It does not
+  log audio content. There is no automatic log rotation or retention policy;
+  the file is managed by whoever operates that relay instance.
+- **Client diagnostics**: client-side tracing is disabled by default. Set
+  `VIVOX_STUB_TRACE=1` to enable `%TEMP%\vivox_stub_trace.log`, or set
+  `VOICEBYPASS_TRACE=1` to enable the overlay's `VoiceBypass.log`. Each client
+  log is capped at 1 MiB and is truncated before the next entry would exceed
+  that limit.
+- **Voice hook mode**: `version.dll` installs its Present and game-state hooks
+  only when the Community Launcher starts the game with
+  `NCP_CONVERGENCE_MODE=session`. Normal launches and launches with voice
+  disabled use `NCP_CONVERGENCE_MODE=disabled` and leave the proxy inactive.
+- **Overlay build safety**: the overlay validates the loaded UT4 module's PE
+  timestamp and image size before installing hooks. Unknown game builds are
+  left untouched rather than using stale native-memory offsets.
 
 ## Building
 

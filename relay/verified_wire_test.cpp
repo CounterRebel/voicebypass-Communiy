@@ -99,8 +99,11 @@ int main() {
 		return roster.color(first.account_id, monotonic_ms) == 1;
 	};
 	ok = ok && connect_observer() && sender.send_audio(audio, error) && wait_event(recipient, event);
-	check(ok && event.kind == SessionEvent::Kind::audio && event.audio.size() == audio.size() &&
-		event.audio[4] == 1 && event.audio[8] == 0xAA,
+	// On an authenticated relay, the relay replaces the client-claimed name/ID
+	// fields (originally zero-length here) with the 32-char hex account ID
+	// twice (name slot, ID slot), so the sample byte now sits at 8 + 32 + 32.
+	check(ok && event.kind == SessionEvent::Kind::audio && event.audio.size() == audio.size() + 64 &&
+		event.audio[4] == 1 && event.audio[72] == 0xAA,
 		"challenged observer snapshot allows teammate audio with verified metadata");
 
 	observer.close();

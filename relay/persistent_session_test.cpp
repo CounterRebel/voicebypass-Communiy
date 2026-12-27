@@ -7,10 +7,10 @@
 
 int main() {
 	using namespace voice_relay;
-	secure::Key transport{}, signing{};
-	transport.fill(17);
+	secure::Key global_transport{}, transport{}, signing{};
+	global_transport.fill(17);
 	signing.fill(39);
-	SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(transport.data(), transport.size()).c_str());
+	SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(global_transport.data(), global_transport.size()).c_str());
 	SetEnvironmentVariableA("VIVOX_TICKET_KEY", ticket_service::hex_encode(signing.data(), signing.size()).c_str());
 	Ticket ticket;
 	ticket.account_id.fill(5);
@@ -18,7 +18,9 @@ int main() {
 	std::vector<std::uint8_t> bytes;
 	std::string error;
 	Server server;
-	if (!issue_ticket(signing, ticket, bytes, error) || !server.start(0, error)) {
+	if (!secure::derive_account_transport_key(signing, ticket.account_id, transport, error) ||
+		!TicketStore::save(std::vector<std::uint8_t>(transport.begin(), transport.end()), error,
+			secure::enrolled_key_path()) || !issue_ticket(signing, ticket, bytes, error) || !server.start(0, error)) {
 		std::fprintf(stderr, "test setup failed: %s\n", error.c_str());
 		return 1;
 	}
@@ -88,17 +90,95 @@ int main() {
 	}
 	check(rejected && auth_failure && !client.account_authenticated(), "invalid account ticket fails closed and enters backoff");
 	client.stop();
-	server.close();
-	SetEnvironmentVariableA("VIVOX_TICKET_KEY", nullptr);
-	bool legacy = server.start(0, error) && client.start("127.0.0.1", server.port(), bytes, GetTickCount64(), error) &&
-		wait([&] { return client.state() == PersistentSession::State::ready; });
-	check(legacy && !client.account_authenticated(), "relay without account authentication is not reported as verified presence");
-	legacy = legacy && client.set_room("match", error) && wait([&] { return client.in_desired_room(); }) &&
-		client.set_room("", error) && wait([&] { return client.channel().empty() && !client.session().command_pending(); }) &&
-		client.set_room("next", error) && wait([&] { return client.in_desired_room(); });
-	check(legacy && !client.account_authenticated() && server.connection_count() == 1,
+secure::Key wrong{};
+wrong.fill(88);
+SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(wrong.data(), wrong.size()).c_str());
+bool isolated = client.start("127.0.0.1", server.port(), renewed, transport, GetTickCount64(), error) &&
+	wait([&] { return client.account_authenticated(); });
+check(isolated, "isolated session uses supplied key rather than unrelated global key");
+const auto isolatedPort = server.port();
+server.close();
+bool isolatedDisconnected = false;
+for (int i = 0; isolated && i < 1000; ++i) {
+	if (!client.tick(GetTickCount64(), 1, events, error)) {
+		isolatedDisconnected = client.state() == PersistentSession::State::backoff;
+		break;
+	}
+}
+check(isolatedDisconnected && !client.update_ticket(renewed, error), "isolated credentials cannot be replaced during reconnect");
+SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(global_transport.data(), global_transport.size()).c_str());
+bool restarted = server.start(isolatedPort, error);
+SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(wrong.data(), wrong.size()).c_str());
+bool reconnected = isolatedDisconnected && restarted && wait([&] { return client.account_authenticated(); });
+check(reconnected, "isolated reconnect keeps the original key despite global key changes");
+client.stop();
+Ticket shortTicket = ticket;
+shortTicket.expires_at_unix = unix_time_now() + 3;
+std::vector<std::uint8_t> shortBytes;
+bool shortStarted = issue_ticket(signing, shortTicket, shortBytes, error) &&
+	client.start("127.0.0.1", server.port(), shortBytes, transport, GetTickCount64(), error) &&
+	wait([&] { return client.account_authenticated(); });
+bool expiredClosed = false;
+const auto expiryDeadline = GetTickCount64() + 5000;
+while (shortStarted && GetTickCount64() < expiryDeadline) {
+	if (!server.tick(2, error)) break;
+	if (!client.tick(GetTickCount64(), 2, events, error)) {
+		expiredClosed = error == "session ticket expired" &&
+			client.state() == PersistentSession::State::backoff && !client.account_authenticated();
+		break;
+	}
+}
+check(expiredClosed && client.tick(GetTickCount64() + 60000, 0, events, error) &&
+	client.state() == PersistentSession::State::backoff && !client.account_authenticated(),
+	"expiry closes an active isolated session and prevents reconnect");
+client.stop();
+server.close();
+TicketStore::clear(secure::enrolled_key_path());
+SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(global_transport.data(), global_transport.size()).c_str());
+SetEnvironmentVariableA("VIVOX_TICKET_KEY", nullptr);
+bool legacy = server.start(0, error);
+bool strictStarted = legacy && client.start("127.0.0.1", server.port(), renewed, transport, GetTickCount64(), error);
+bool strictRejected = false;
+for (int i = 0; strictStarted && i < 3000; ++i) {
+	if (!server.tick(1, error)) break;
+	client.tick(GetTickCount64(), 1, events, error);
+	if (client.state() == PersistentSession::State::backoff) {
+		strictRejected = true;
+		break;
+	}
+}
+check(strictStarted && strictRejected && !client.account_authenticated(),
+	"account-bound sessions reject legacy shared-key relays");
+client.stop();
+server.close();
+// A relay started with neither a ticket key nor an account transport key still
+// serves plain, unauthenticated room transitions (full backward compatibility).
+{
+	Server openServer;
+	PersistentSession openClient;
+	std::vector<SessionEvent> openEvents;
+	auto openWait = [&](auto condition) {
+		for (int i = 0; i < 3000; ++i) {
+			if (!openServer.tick(1, error)) return false;
+			if (!openClient.tick(GetTickCount64(), 1, openEvents, error)) return false;
+			if (condition()) return true;
+		}
+		return false;
+	};
+	bool legacyOpen = openServer.start(0, error) &&
+		openClient.start("127.0.0.1", openServer.port(), bytes, GetTickCount64(), error) &&
+		openWait([&] { return openClient.state() == PersistentSession::State::ready; });
+	check(legacyOpen && !openClient.account_authenticated(),
+		"relay without account authentication is not reported as verified presence");
+	legacyOpen = legacyOpen && openClient.set_room("match", error) && openWait([&] { return openClient.in_desired_room(); }) &&
+		openClient.set_room("", error) && openWait([&] { return openClient.channel().empty() && !openClient.session().command_pending(); }) &&
+		openClient.set_room("next", error) && openWait([&] { return openClient.in_desired_room(); });
+	check(legacyOpen && !openClient.account_authenticated() && openServer.connection_count() == 1,
 		"relay without account authentication supports audio room transitions on one connection");
-	client.stop();
+	openClient.stop();
+	openServer.close();
+}
+client.stop();
 	server.close();
 	if ((!ok || !legacy) && !error.empty()) std::fprintf(stderr, "last error: %s\n", error.c_str());
 	return failures ? 1 : 0;

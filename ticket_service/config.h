@@ -19,8 +19,6 @@ namespace ticket_service {
 
 struct Config {
 	voice_relay::secure::Key ticket_key{};
-	voice_relay::secure::Key relay_key{};
-	bool provision_relay_key = false;
 	// The real account/game API domain, found in the client's own
 	// Engine.ini under [OnlineSubsystemMcp.AccountServiceMcp] Domain=
 	// -- NOT the marketing site at ut4.timiimit.com, which fronts a
@@ -77,14 +75,6 @@ inline bool load_config_from_environment(Config& config, std::string& error) {
 		return false;
 	}
 
-	char relay_text[65]{};
-	DWORD relay_length = GetEnvironmentVariableA("VIVOX_RELAY_KEY", relay_text, sizeof(relay_text));
-	if (relay_length != 0) {
-		if (relay_length >= sizeof(relay_text) || !voice_relay::secure::parse_key(
-			std::string_view(relay_text, relay_length), config.relay_key, error)) return false;
-		config.provision_relay_key = true;
-	}
-	SecureZeroMemory(relay_text, sizeof(relay_text));
 	std::string host = env_string("MASTER_SERVER_HOST", "master-ut4.timiimit.com");
 	config.master_server_host.assign(host.begin(), host.end());
 	config.bind_address = env_string("TICKET_SERVICE_BIND_ADDRESS", "127.0.0.1");

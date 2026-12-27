@@ -48,6 +48,7 @@ public:
 	}
 
 	bool update_ticket(const std::vector<std::uint8_t>& ticket, std::string& error) {
+		if (has_transport_key_) { error = "session credentials cannot be replaced"; return false; }
 		if (state_ != State::backoff) { error = "ticket can only be updated while reconnecting"; return false; }
 		if (ticket_.size() != Ticket::encoded_size || ticket.size() != Ticket::encoded_size ||
 			ticket_[0] != Ticket::version || ticket[0] != Ticket::version) {
@@ -76,13 +77,24 @@ public:
 	bool tick(std::uint64_t now, long timeout_ms, std::vector<SessionEvent>& events, std::string& error) {
 		events.clear();
 		if (state_ == State::disconnected) { error = "persistent relay session is stopped"; return false; }
+		// An isolated (explicit-key) session has no cached relay to request a
+		// renewed ticket from, so an expired ticket closes it permanently
+		// instead of entering a reconnect loop that can never succeed.
+		if (has_transport_key_ && detail::read_be64(ticket_.data() + 1 + Ticket::account_id_size) <= unix_time_now()) {
+			error = "session ticket expired";
+			if (state_ != State::backoff) return retry(now, error);
+			return true;
+		}
 		if (state_ == State::backoff) {
 			if (now < retry_at_) return true;
-			session_.enable_key_rotation(!has_transport_key_ && use_key_rotation_);
-			const bool connected = has_transport_key_
-				? session_.connect(host_, port_, transport_key_, error)
-				: session_.connect(host_, port_, error);
-			if (!connected) return retry(now, error);
+secure::AccountId account_id{};
+std::copy_n(ticket_.begin() + 1, account_id.size(), account_id.begin());
+session_.bind_account(account_id);
+session_.enable_key_rotation(!has_transport_key_ && use_key_rotation_);
+const bool connected = has_transport_key_
+	? session_.connect(host_, port_, transport_key_, error)
+	: session_.connect(host_, port_, error);
+if (!connected) return retry(now, error);
 			state_ = State::connecting;
 			deadline_ = now + operation_timeout_ms;
 		}

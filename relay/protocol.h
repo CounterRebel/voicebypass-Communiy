@@ -5,6 +5,7 @@
 #include "ticket.h"
 #include "ban_list.h"
 #include "verified_roster.h"
+#include "../ticket_service/text_util.h"
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -219,42 +220,66 @@ public:
 		if (frame.type == audio) {
 			if (frame.payload.empty() || frame.payload.size() > max_audio_length)
 				return acknowledge(client, frame.type, Status::invalid_payload);
-			Route route = routing_.route(client, frame.payload.size());
+			const bool versioned = frame.payload.size() >= 8 && frame.payload[0] == 'V' &&
+				frame.payload[1] == 'B' && frame.payload[2] == 'V' && frame.payload[3] == '1';
+			std::vector<std::uint8_t> routedPayload = frame.payload;
+			if (auth_required_) {
+				if (!versioned) return acknowledge(client, frame.type, Status::invalid_payload);
+				const std::size_t nameLength = frame.payload[6];
+				const std::size_t idLength = frame.payload[7];
+				const std::size_t identityOffset = 8 + nameLength + idLength;
+				if (nameLength >= 64 || idLength >= 40 || identityOffset >= frame.payload.size())
+					return acknowledge(client, frame.type, Status::invalid_payload);
+				const auto authenticated = authenticated_.find(client);
+				if (authenticated == authenticated_.end())
+					return acknowledge(client, frame.type, Status::unauthenticated);
+				const std::string accountIdentity = ticket_service::hex_encode(
+					authenticated->second.data(), authenticated->second.size());
+				routedPayload.clear();
+				routedPayload.reserve(8 + accountIdentity.size() * 2 + frame.payload.size() - identityOffset);
+				routedPayload.insert(routedPayload.end(), frame.payload.begin(), frame.payload.begin() + 8);
+				routedPayload[6] = static_cast<std::uint8_t>(accountIdentity.size());
+				routedPayload[7] = static_cast<std::uint8_t>(accountIdentity.size());
+				routedPayload.insert(routedPayload.end(), accountIdentity.begin(), accountIdentity.end());
+				routedPayload.insert(routedPayload.end(), accountIdentity.begin(), accountIdentity.end());
+				routedPayload.insert(routedPayload.end(), frame.payload.begin() + identityOffset, frame.payload.end());
+			}
+			if (routedPayload.size() > max_audio_length)
+				return acknowledge(client, frame.type, Status::invalid_payload);
+			Route route = routing_.route(client, routedPayload.size());
 			if (route.result != Result::ok) return acknowledge(client, frame.type, convert(route.result));
 			Frame forwarded;
 			forwarded.type = audio_delivery;
-			forwarded.payload.reserve(sender_id_size + frame.payload.size());
+			forwarded.payload.reserve(sender_id_size + routedPayload.size());
 			for (int shift = 56; shift >= 0; shift -= 8)
 				forwarded.payload.push_back(static_cast<std::uint8_t>(client >> shift));
-			forwarded.payload.insert(forwarded.payload.end(), frame.payload.begin(), frame.payload.end());
+			forwarded.payload.insert(forwarded.payload.end(), routedPayload.begin(), routedPayload.end());
 			Outcome outcome{Status::ok, {}};
 			outcome.deliveries.reserve(route.recipients.size());
-			const bool versioned = frame.payload.size() > 8 && frame.payload[0] == 'V' &&
-				frame.payload[1] == 'B' && frame.payload[2] == 'V' && frame.payload[3] == '1';
-			const std::uint8_t senderColor = versioned && frame.payload[4] <= 2 ? frame.payload[4] : color_unknown;
-			if (verified_roster_) {
-				if (!versioned || (senderColor != 1 && senderColor != 2))
-					return acknowledge(client, frame.type, Status::invalid_payload);
-				const std::uint64_t now = verified_clock_();
-				const std::uint64_t unix_now = clock_();
-				if (!ticket_current(client, unix_now))
-					return acknowledge(client, frame.type, Status::unauthenticated);
-				const AccountId* sender_account = account_id(client);
-				if (!sender_account || !routing_.in_channel(client, verified_roster_->room()))
-					return acknowledge(client, frame.type, Status::team_unverified);
-				const std::uint8_t observed_color = verified_roster_->color(*sender_account, now);
-				if (observed_color == 0) return acknowledge(client, frame.type, Status::team_unverified);
-				forwarded.payload[sender_id_size + 4] = observed_color;
-				for (ClientId recipient : route.recipients) {
-					const AccountId* recipient_account = account_id(recipient);
-					if (recipient_account && ticket_current(recipient, unix_now) &&
-						verified_roster_->color(*recipient_account, now) == observed_color)
-						outcome.deliveries.push_back({recipient, forwarded, client});
-				}
-				return outcome;
-			}
-			if (require_verified_team_routing_ && versioned)
-				return acknowledge(client, frame.type, Status::team_unverified);
+const std::uint8_t senderColor = versioned && routedPayload[4] <= 2 ? routedPayload[4] : color_unknown;
+if (verified_roster_) {
+	if (!versioned || (senderColor != 1 && senderColor != 2))
+		return acknowledge(client, frame.type, Status::invalid_payload);
+	const std::uint64_t now = verified_clock_();
+	const std::uint64_t unix_now = clock_();
+	if (!ticket_current(client, unix_now))
+		return acknowledge(client, frame.type, Status::unauthenticated);
+	const AccountId* sender_account = account_id(client);
+	if (!sender_account || !routing_.in_channel(client, verified_roster_->room()))
+		return acknowledge(client, frame.type, Status::team_unverified);
+	const std::uint8_t observed_color = verified_roster_->color(*sender_account, now);
+	if (observed_color == 0) return acknowledge(client, frame.type, Status::team_unverified);
+	forwarded.payload[sender_id_size + 4] = observed_color;
+	for (ClientId recipient : route.recipients) {
+		const AccountId* recipient_account = account_id(recipient);
+		if (recipient_account && ticket_current(recipient, unix_now) &&
+			verified_roster_->color(*recipient_account, now) == observed_color)
+			outcome.deliveries.push_back({recipient, forwarded, client});
+	}
+	return outcome;
+}
+if (require_verified_team_routing_ && versioned)
+	return acknowledge(client, frame.type, Status::team_unverified);
 			if (versioned) colors_[client] = senderColor;
 			for (ClientId recipient : route.recipients) {
 				if (versioned) {

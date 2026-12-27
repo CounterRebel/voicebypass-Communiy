@@ -70,21 +70,32 @@ bool traceEnabled() {
 // lines from one of the two tracing threads this stub always has running),
 // so every write is serialized through its own lock rather than relying on
 // g_lock (which must stay free of tracing-induced contention/ordering).
+constexpr ULONGLONG kMaxTraceBytes = 1024ull * 1024ull;
 Win32Lock g_trace_lock;
 void stubTracef(const char* fmt, ...) {
 	if (!traceEnabled()) return;
 	char message[512];
 	va_list args;
 	va_start(args, fmt);
-	vsnprintf(message, sizeof(message), fmt, args);
+	int messageLength = vsnprintf(message, sizeof(message), fmt, args);
 	va_end(args);
+	if (messageLength < 0) return;
+	if (messageLength >= static_cast<int>(sizeof(message))) messageLength = static_cast<int>(sizeof(message)) - 1;
 	char path[MAX_PATH];
 	DWORD len = GetTempPathA(MAX_PATH, path);
 	if (len == 0 || len >= MAX_PATH) return;
 	strncat_s(path, "vivox_stub_trace.log", MAX_PATH - len - 1);
 	std::lock_guard<Win32Lock> guard(g_trace_lock);
+	WIN32_FILE_ATTRIBUTE_DATA attributes{};
+	ULARGE_INTEGER existingSize{};
+	bool truncate = false;
+	if (GetFileAttributesExA(path, GetFileExInfoStandard, &attributes)) {
+		existingSize.HighPart = attributes.nFileSizeHigh;
+		existingSize.LowPart = attributes.nFileSizeLow;
+		truncate = existingSize.QuadPart + static_cast<ULONGLONG>(messageLength) + 64 > kMaxTraceBytes;
+	}
 	FILE* file = nullptr;
-	if (fopen_s(&file, path, "a") != 0 || !file) return;
+	if (fopen_s(&file, path, truncate ? "w" : "a") != 0 || !file) return;
 	SYSTEMTIME st;
 	GetLocalTime(&st);
 	fprintf(file, "[%02u:%02u:%02u.%03u tid=%lu] %s\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
@@ -376,16 +387,9 @@ void ensureMicOverlayMappingOpen() {
 	ensureLogTailThreadStarted();
 }
 
-// VB_PLAYER_NAME and VB_PLAYER_TEAM remain explicit overrides for testing and
-// servers whose travel URL leaves Team=255 after automatic assignment.
+// Team color is derived from observed game state only; test environment
+// overrides are intentionally not accepted by production audio code.
 LONG resolveWireSpeakerColor() {
-	wchar_t team[16]{};
-	DWORD len = GetEnvironmentVariableW(L"VB_PLAYER_TEAM", team, static_cast<DWORD>(std::size(team)));
-	if (len > 0 && len < std::size(team)) {
-		if (_wcsicmp(team, L"red") == 0 || wcscmp(team, L"0") == 0) return vb_mic_overlay::color_red;
-		if (_wcsicmp(team, L"blue") == 0 || wcscmp(team, L"1") == 0) return vb_mic_overlay::color_blue;
-		if (_wcsicmp(team, L"yellow") == 0 || _wcsicmp(team, L"ffa") == 0) return vb_mic_overlay::color_yellow;
-	}
 	LONG logColor;
 	ULONGLONG roomChangedTick;
 	bool freeForAll;
@@ -627,6 +631,7 @@ bool forceOpenMicEnabled() {
 	DWORD length = GetEnvironmentVariableA("VIVOX_FORCE_OPEN_MIC", value, sizeof(value));
 	return length > 0 && length < sizeof(value) && value[0] == '1';
 }
+
 #endif
 
 void write32(void* object, std::size_t offset, std::uint32_t value) {
@@ -1569,9 +1574,6 @@ int issue(void* request, int* count) {
 #if STUB_REAL_AUDIO
 	if (STUB_SESSION_ADD_SUCCESS && subtype == 8 && status == 0) {
 		ensureLogTailThreadStarted();
-		// UT4 sends one stale initial mute sync in open-mic mode.
-		g_ignore_initial_open_mic_sync = forceOpenMicEnabled();
-		if (g_ignore_initial_open_mic_sync) g_audio_bridge.set_muted(false);
 		g_audio_bridge.set_audio_enabled(true);
 	} else if (subtype == 2) {
 		clearParticipantEventTarget();
@@ -1584,11 +1586,8 @@ int issue(void* request, int* count) {
 		// before calling vx_issue_request, writes the normalized mute bool
 		// (0/1) into request +0x38 as a 32-bit value.
 		bool requestedMuted = read32(request, 0x38) != 0;
-		bool ignoredStartupMute = g_ignore_initial_open_mic_sync && requestedMuted;
-		g_ignore_initial_open_mic_sync = false;
-		bool effectiveMuted = ignoredStartupMute ? false : requestedMuted;
-		stubTracef("audio-bridge: mic-mute requested=%d effective=%d openMic=%d ignoredStartup=%d", requestedMuted ? 1 : 0, effectiveMuted ? 1 : 0, forceOpenMicEnabled() ? 1 : 0, ignoredStartupMute ? 1 : 0);
-		g_audio_bridge.set_muted(effectiveMuted);
+		stubTracef("audio-bridge: mic-mute requested=%d", requestedMuted ? 1 : 0);
+		g_audio_bridge.set_muted(requestedMuted);
 	} else if (subtype == 27) {
 		// session_set_participant_mute_for_me: request +0x38 is the plugin-
 		// owned participant identifier string (ownership_test.cpp confirms

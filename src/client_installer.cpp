@@ -275,10 +275,6 @@ BOOL write_client_launcher(const char* launcher_path, const char* key_file, cons
 	fprintf(file, "set /p VIVOX_RELAY_KEY=<\"%s\"\n", key_file);
 	fprintf(file, "set \"VIVOX_RELAY_HOST=%s\"\n", RELAY_HOST);
 	fprintf(file, "set \"VIVOX_RELAY_PORT=%s\"\n", RELAY_PORT);
-	// Keeps a diagnostic log at %TEMP%\vivox_stub_trace.log so connection
-	// problems can be diagnosed without reinstalling. Safe to leave on while
-	// this is still in limited testing; remove once the relay is stable.
-	fprintf(file, "set \"VIVOX_STUB_TRACE=1\"\n");
 	fprintf(file, "powershell -NoProfile -ExecutionPolicy Bypass -File \"%s\"\n", ini_patch_script_path);
 	fprintf(file, "if errorlevel 1 (echo Failed to apply the UT4 voice configuration. & pause & exit /b 1)\n");
 	fprintf(file, "if exist \"%%LOCALAPPDATA%%\\UT4VoiceClient\\voice_login.exe\" (\n");

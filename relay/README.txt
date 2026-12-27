@@ -36,8 +36,11 @@ while the Vivox SDK is initialized and joins or leaves rooms independently.
 Authenticated account presence is queryable without joining a room. Legacy
 servers require reauthentication after leaving a room. Valid audio and
 team-color updates have no reply. Audio produces one type-0x81 delivery per eligible
-member, containing an 8-byte big-endian sender ID followed by the unchanged
-audio bytes. Versioned VBV1 audio also carries the sender's declared team color.
+member, containing an 8-byte big-endian sender ID followed by the audio bytes.
+Versioned VBV1 audio also carries the sender's declared team color plus name
+and ID metadata. On authenticated relays, the name and ID are replaced with
+the ticket's canonical account ID before delivery, so client-supplied speaker
+identity cannot be spoofed.
 The standalone Processor retains a legacy cooperative mode for compatibility
  tests: yellow reaches every member of the room; red/blue reaches recipients
  declaring the same color. Those declarations are not authorization. The
@@ -71,9 +74,11 @@ main player listener, bound by default to 127.0.0.1 (override with
 VIVOX_OBSERVER_BIND_ADDRESS). Team-bearing audio is fail-closed
 (`team_unverified`) the moment the relay starts and stays that way until the one
 observer connection that this listener accepts presents a signed ticket whose
-account ID matches VIVOX_OBSERVER_ACCOUNT_ID. The transport pre-shared key is
-the same VIVOX_RELAY_KEY shared with players, so the ticket+account check is the
-only thing that stops any ordinary player from posing as the observer; keeping
+account ID matches VIVOX_OBSERVER_ACCOUNT_ID. The transport key is derived
+the same way as any enrolled player's: an account-bound key derived from
+VIVOX_TICKET_KEY plus VIVOX_OBSERVER_ACCOUNT_ID, not a key shared with
+players. Posing as the observer therefore requires both that derived key and
+a ticket whose account matches VIVOX_OBSERVER_ACCOUNT_ID; keeping
 the listener on loopback is the first line of defense. Ordinary players connect
 and play normally throughout, whether or not an observer is attached: this
 listener never blocks or competes with player connections, and a missing or
@@ -186,28 +191,28 @@ The standalone server sets FD_SETSIZE to 512 and permits at most 511
 connections, including idle or unjoined clients; other builds use their own
 FD_SETSIZE (normally 64). Each pending output queue is limited to 32768 bytes.
 Invalid frames and slow clients are disconnected.
-Before processing application frames, the server requires mutual challenge
-authentication with a 256-bit pre-shared key from VIVOX_RELAY_KEY. Traffic is
-then protected with direction-specific AES-256-GCM keys, monotonically
-increasing sequence numbers, tamper detection, and replay rejection. A client
-that sends a valid heartbeat opts in to a 90-second heartbeat timeout; legacy
+Before processing application frames, a ticket-enabled server requires mutual
+challenge authentication with a 256-bit account-specific transport key. The
+ticket service derives that key from VIVOX_TICKET_KEY and the verified account
+ID under a separate HMAC label; it is never shared with another account. The
+account ID and key ID travel in the client hello so the relay can derive and
+select the expected key before sending its proof. VIVOX_RELAY_KEY remains only
+for explicit legacy servers without ticket authentication; ticket-enabled
+servers reject those shared-key client hellos. Traffic is then protected with
+direction-specific AES-256-GCM keys, monotonically increasing sequence numbers,
+tamper detection, and replay rejection. A client that sends a valid heartbeat opts in to a 90-second heartbeat timeout; legacy
 clients that do not send one have no idle timeout. Invalid heartbeats do not
 extend the deadline. Restrict the port with the host firewall. Server calls
 must be serialized.
 
-Key rotation without downtime: Server::start optionally accepts a previous
-transport key alongside the current one (the environment-loading overload
-reads it from VIVOX_RELAY_KEY_PREVIOUS, when set). client_hello now carries
-an 8-byte, non-secret key id (HMAC-SHA-256 of the key under a fixed label,
-truncated) so the server can select the matching key -- current or previous
--- before it commits to its own handshake proof; a client holding either key
-authenticates normally, and an unrecognized key id is rejected before any
-cryptographic work is done on it. This changes the client_hello wire size, so
-both sides must be rebuilt together (same precedent as other handshake
-changes -- see ticket_service/README.txt). protocol::Processor similarly
-accepts an optional previous ticket-signing key (VIVOX_TICKET_KEY_PREVIOUS)
-and falls back to it when the current key fails verification; ticket
-verification is stateless so this needs no wire-format change. Operators
+Key rotation without downtime: ticket-enabled servers derive account transport
+keys from the current VIVOX_TICKET_KEY and, during a grace period, from
+VIVOX_TICKET_KEY_PREVIOUS. The client hello carries an 8-byte non-secret key ID
+so the relay selects the matching derivation key before committing to its proof.
+Legacy explicit-key servers can still rotate VIVOX_RELAY_KEY with
+VIVOX_RELAY_KEY_PREVIOUS. This changes the account-bound client_hello wire size,
+so both sides must be rebuilt together. protocol::Processor also accepts the
+previous ticket-signing key when validating tickets. Operators
 rotate both keys with dist/UT4VoiceServer-Automatic/Rotate-VoiceServerKeys.ps1,
 which keeps the previous keys valid until a later -Finalize run.
 
@@ -225,13 +230,13 @@ opt-in constructor overload that takes a ticket-signing key (and optionally an
 injectable clock); when used, every client must send a type-6 auth_ticket
 frame with a valid, unexpired ticket before join/leave/audio/set_color/
 set_name/presence queries are accepted, otherwise the reply carries the new
-status 7 (unauthenticated). The published display name remains diagnostic
-client input, not an identity proof, even when ticket authentication is
-enabled. The default (no-argument) Processor constructor keeps the prior,
-unauthenticated behavior unchanged. Environment-based Server startup now
-uses VIVOX_TICKET_KEY, when set, to enable this enforcement; malformed keys
-fail startup. Explicit-key starts retain legacy behavior for existing tests.
-Presence queries are deliberately unavailable on legacy servers that do not
+status 7 (unauthenticated). Authenticated audio must use VBV1 metadata; its
+client-supplied name and ID are rewritten to the verified ticket account ID.
+set_name remains diagnostic client input, not an identity proof. The default
+(no-argument) Processor constructor keeps the prior, unauthenticated behavior
+unchanged. Environment-based Server startup now uses VIVOX_TICKET_KEY, when set,
+to enable this enforcement; malformed keys fail startup. Explicit-key starts
+retain legacy behavior for existing tests. Presence queries are deliberately unavailable on legacy servers that do not
 verify account tickets. The relay can only report whether an account has a
 currently authenticated relay connection; it does not consult the UT4 master
 server or verify that caller-supplied IDs are friends, so clients must query
@@ -338,18 +343,14 @@ identify friends who are online in a menu without the Voice Client.
 Build from the workspace root in an x64 MSVC developer command prompt:
 
   cl /nologo /W4 /WX /EHsc /std:c++17 relay\server.cpp /Fe:relay\relay_server.exe /Fo:relay\server.obj
-  set VIVOX_RELAY_KEY=<64 hexadecimal characters>
-  relay\relay_server.exe 52020
-
-For remote clients, bind to all IPv4 interfaces and keep the port restricted
-in Windows Firewall:
-
-  set VIVOX_RELAY_KEY=<the same 64-character key>
+  set VIVOX_RELAY_KEY=<legacy fallback key, not distributed to players>
+  set VIVOX_TICKET_KEY=<ticket signing and account-key derivation key>
   relay\relay_server.exe 52020 0.0.0.0
 
-The replacement DLL uses VIVOX_RELAY_HOST (default 127.0.0.1),
-VIVOX_RELAY_PORT (default 52020), and the required VIVOX_RELAY_KEY to select
-and authenticate the relay endpoint.
+Keep the remote port restricted in Windows Firewall. Enrolled clients load
+their account-specific transport key and signed ticket from CurrentUser DPAPI;
+they use VIVOX_RELAY_HOST (default 127.0.0.1) and VIVOX_RELAY_PORT (default
+52020) only to select the endpoint.
 
 The optional port defaults to 0, which asks Windows for an available port. The
 server prints its chosen port and runs until stopped with Ctrl+C. It refuses
