@@ -58,6 +58,27 @@ constexpr std::size_t kPlayerControllerPlayerOffset = 0x3F0;
 constexpr std::size_t kPlayerStateTeamOffset = 0x440;
 constexpr std::size_t kTeamInfoIndexOffset = 0x390;
 
+// These offsets are valid only for the shipped UT4 module identified below.
+// Refuse all overlay hooks when the game module fingerprint changes.
+constexpr DWORD kSupportedGameTimeDateStamp = 0x6181639B;
+constexpr DWORD kSupportedGameImageSize = 0x0132C000;
+
+bool IsSupportedGameBuild(HMODULE game) {
+	if (!game) return false;
+	__try {
+		const auto* base = reinterpret_cast<const std::uint8_t*>(game);
+		const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+		if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return false;
+		const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+		return nt->Signature == IMAGE_NT_SIGNATURE &&
+			nt->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
+			nt->FileHeader.TimeDateStamp == kSupportedGameTimeDateStamp &&
+			nt->OptionalHeader.SizeOfImage == kSupportedGameImageSize;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+}
+
 HANDLE g_micMapping = nullptr;
 vb_mic_overlay::MicState* g_micState = nullptr;
 LONG g_micMappingAttempted = 0;
@@ -207,6 +228,10 @@ DWORD WINAPI InstallGameStateHooksThread(LPVOID) {
 	bool muteListHookInstalled = false;
 	for (int attempt = 0; attempt < 600 && (!teamHookInstalled || !muteHookInstalled || !muteListHookInstalled); ++attempt) {
 		HMODULE game = GetModuleHandleW(L"UE4-UnrealTournament-Win64-Shipping.dll");
+		if (game && !IsSupportedGameBuild(game)) {
+			VB_LOG("[overlay] unsupported UT4 module build; game-state hooks disabled");
+			return 0;
+		}
 		if (game) {
 			if (!teamHookInstalled) {
 				void* notify = reinterpret_cast<void*>(GetProcAddress(game,
@@ -640,6 +665,21 @@ bool HookPresentViaDummySwapChain() {
 } // namespace
 
 void VbInstallMicOverlay(void) {
+	if (!VbVoiceEnabled()) return;
+	HMODULE game = nullptr;
+	for (int attempt = 0; attempt < 600; ++attempt) {
+		game = GetModuleHandleW(L"UE4-UnrealTournament-Win64-Shipping.dll");
+		if (game) break;
+		Sleep(100);
+	}
+	if (!game) {
+		VB_LOG("[overlay] UT4 module not found; hooks disabled");
+		return;
+	}
+	if (!IsSupportedGameBuild(game)) {
+		VB_LOG("[overlay] unsupported UT4 module build; all overlay hooks disabled");
+		return;
+	}
 	if (!HookPresentViaDummySwapChain()) {
 		VB_LOG("[overlay] failed to install Present hook");
 	}

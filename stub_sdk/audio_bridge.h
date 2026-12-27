@@ -540,7 +540,7 @@ private:
 	std::atomic<bool> started_{false};
 	std::atomic<bool> relay_connected_{false};
 	std::atomic<bool> audio_enabled_{false};
-	std::atomic<bool> muted_{false};
+	std::atomic<bool> muted_{true};
 	mutable std::mutex participant_mutex_;
 	std::vector<std::string> muted_participants_;
 

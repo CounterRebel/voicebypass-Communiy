@@ -203,12 +203,19 @@ void handle_connection(SOCKET client, ticket_service::Config config) {
 		return;
 	}
 
+	voice_relay::secure::Key account_relay_key{};
+	if (!voice_relay::secure::derive_account_transport_key(config.ticket_key, account, account_relay_key, error)) {
+		std::fprintf(stderr, "ticket_service: relay key derivation failed: %s\n", error.c_str());
+		send_response(client, 500, "Internal Server Error",
+			ticket_service::json_object_single_field("error", "credential derivation failed"));
+		closesocket(client);
+		return;
+	}
 	std::string ticket_hex = ticket_service::hex_encode(encoded_ticket.data(), encoded_ticket.size());
 	std::string response = ticket_service::json_object_single_field("ticket", ticket_hex);
-	if (config.provision_relay_key) {
-		response.pop_back();
-		response += ",\"relay_key\":\"" + ticket_service::hex_encode(config.relay_key.data(), config.relay_key.size()) + "\"}";
-	}
+	response.pop_back();
+	response += ",\"relay_key\":\"" + ticket_service::hex_encode(account_relay_key.data(), account_relay_key.size()) + "\"}";
+	SecureZeroMemory(account_relay_key.data(), account_relay_key.size());
 	send_response(client, 200, "OK", response);
 	closesocket(client);
 }

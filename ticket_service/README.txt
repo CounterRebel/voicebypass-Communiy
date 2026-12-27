@@ -57,9 +57,9 @@ Why this is safe
 * The exchange code is one-time-use and already tied to one account by the
   master server itself -- a caller cannot lie about whose account a code
   belongs to.
-* VIVOX_TICKET_KEY is a second, independent secret from the relay's own
-  VIVOX_RELAY_KEY (secure_transport.h). Neither key, if leaked, lets an
-  attacker forge the other.
+* VIVOX_TICKET_KEY remains server-only. Separate HMAC labels derive ticket
+  signatures and account-specific transport keys, so enrolled clients receive
+  neither the signing key nor any other account's transport credential.
 * The "client_basic_auth" value is not a secret: it is the UT4 game
   client's own public OAuth client_id/secret, already shipped inside the
   installed game and visible in UT4MasterServer's own wwwroot/login.htm.
@@ -236,11 +236,11 @@ and preserves separate transport/signing keys, starts both services and
 Caddy, and verifies HTTPS using an expected 400 response to an empty request.
 Only inbound TCP 443 and 52020 are needed in the Contabo firewall; Caddy
 uses the TLS-ALPN challenge on 443, not the HTTP challenge on 80.
-When VIVOX_RELAY_KEY is configured, a successful /enroll response additionally
-contains relay_key (64 hex characters). It is returned only after master
-account verification, never on an error response. The updated voice_login
-requires it and saves it to a CurrentUser-DPAPI cache, not a plaintext key
-or user-entered environment variable. The updated SDK loads that cache;
-the relay additionally requires a valid signed ticket before channel join.
-Legacy deployments with no VIVOX_RELAY_KEY still issue ticket-only responses,
-but cannot be used with the new automatic client. Update both sides together.
+A successful /enroll response contains relay_key (64 hex characters) derived
+from VIVOX_TICKET_KEY and the verified account ID under a transport-specific
+HMAC label. Every account receives a different key; the deployment-wide legacy
+VIVOX_RELAY_KEY is never returned to players. The key is returned only after
+master account verification and is saved to a CurrentUser-DPAPI cache. The SDK
+binds the account ID into its client hello, and ticket-enabled relays reject
+legacy shared-key handshakes. Update the ticket service, relay, login tool, and
+SDK together.

@@ -7,10 +7,10 @@
 
 int main() {
 	using namespace voice_relay;
-	secure::Key transport{}, signing{};
-	transport.fill(17);
+	secure::Key global_transport{}, transport{}, signing{};
+	global_transport.fill(17);
 	signing.fill(39);
-	SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(transport.data(), transport.size()).c_str());
+	SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(global_transport.data(), global_transport.size()).c_str());
 	SetEnvironmentVariableA("VIVOX_TICKET_KEY", ticket_service::hex_encode(signing.data(), signing.size()).c_str());
 	Ticket ticket;
 	ticket.account_id.fill(5);
@@ -18,7 +18,9 @@ int main() {
 	std::vector<std::uint8_t> bytes;
 	std::string error;
 	Server server;
-	if (!issue_ticket(signing, ticket, bytes, error) || !server.start(0, error)) {
+	if (!secure::derive_account_transport_key(signing, ticket.account_id, transport, error) ||
+		!TicketStore::save(std::vector<std::uint8_t>(transport.begin(), transport.end()), error,
+			secure::enrolled_key_path()) || !issue_ticket(signing, ticket, bytes, error) || !server.start(0, error)) {
 		std::fprintf(stderr, "test setup failed: %s\n", error.c_str());
 		return 1;
 	}
@@ -104,7 +106,7 @@ int main() {
 		}
 	}
 	check(isolatedDisconnected && !client.update_ticket(renewed, error), "isolated credentials cannot be replaced during reconnect");
-	SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(transport.data(), transport.size()).c_str());
+	SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(global_transport.data(), global_transport.size()).c_str());
 	bool restarted = server.start(isolatedPort, error);
 	SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(wrong.data(), wrong.size()).c_str());
 	bool reconnected = isolatedDisconnected && restarted && wait([&] { return client.account_authenticated(); });
@@ -131,28 +133,22 @@ int main() {
 		"expiry closes an active isolated session and prevents reconnect");
 	client.stop();
 	server.close();
-	SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(transport.data(), transport.size()).c_str());
+	TicketStore::clear(secure::enrolled_key_path());
+	SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(global_transport.data(), global_transport.size()).c_str());
 	SetEnvironmentVariableA("VIVOX_TICKET_KEY", nullptr);
-	bool legacy = server.start(0, error) && client.start("127.0.0.1", server.port(), bytes, GetTickCount64(), error) &&
-		wait([&] { return client.state() == PersistentSession::State::ready; });
-	check(legacy && !client.account_authenticated(), "relay without account authentication is not reported as verified presence");
-	legacy = legacy && client.set_room("match", error) && wait([&] { return client.in_desired_room(); }) &&
-		client.set_room("", error) && wait([&] { return client.channel().empty() && !client.session().command_pending(); }) &&
-		client.set_room("next", error) && wait([&] { return client.in_desired_room(); });
-	check(legacy && !client.account_authenticated() && server.connection_count() == 1,
-		"relay without account authentication supports audio room transitions on one connection");
-	client.stop();
-	bool strictStarted = client.start("127.0.0.1", server.port(), renewed, transport, GetTickCount64(), error);
+	bool legacy = server.start(0, error);
+	bool strictStarted = legacy && client.start("127.0.0.1", server.port(), renewed, transport, GetTickCount64(), error);
 	bool strictRejected = false;
 	for (int i = 0; strictStarted && i < 3000; ++i) {
 		if (!server.tick(1, error)) break;
-		if (!client.tick(GetTickCount64(), 1, events, error)) {
-			strictRejected = client.state() == PersistentSession::State::backoff &&
-				error.find("authentication was rejected") != std::string::npos;
+		client.tick(GetTickCount64(), 1, events, error);
+		if (client.state() == PersistentSession::State::backoff) {
+			strictRejected = true;
 			break;
 		}
 	}
-	check(strictRejected && !client.account_authenticated(), "isolated mode rejects legacy unauthenticated relay");
+	check(strictStarted && strictRejected && !client.account_authenticated(),
+		"account-bound sessions reject legacy shared-key relays");
 	client.stop();
 	server.close();
 	if ((!ok || !legacy) && !error.empty()) std::fprintf(stderr, "last error: %s\n", error.c_str());

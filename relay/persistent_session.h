@@ -98,6 +98,9 @@ public:
 		}
 		if (state_ == State::backoff) {
 			if (now < retry_at_) return true;
+			secure::AccountId account_id{};
+			std::copy_n(ticket_.begin() + 1, account_id.size(), account_id.begin());
+			session_.bind_account(account_id);
 			session_.enable_key_rotation(use_key_rotation_);
 			if (!(isolated_ ? session_.connect(host_, port_, key_, error) : session_.connect(host_, port_, error)))
 				return retry(now, error);

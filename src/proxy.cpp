@@ -17,11 +17,20 @@ BOOL WINAPI vb_GetFileVersionInfoA(LPCSTR a, DWORD b, DWORD c, LPVOID d)
 BOOL WINAPI vb_GetFileVersionInfoW(LPCWSTR a, DWORD b, DWORD c, LPVOID d)
 { typedef BOOL (WINAPI* F)(LPCWSTR,DWORD,DWORD,LPVOID); static F f; if (!f) f=(F)GetProcAddress(Real(),"GetFileVersionInfoW"); return f?f(a,b,c,d):FALSE; }
 
+BOOL WINAPI vb_GetFileVersionInfoByHandle(DWORD a, HANDLE b, LPVOID* c, PDWORD d)
+{ typedef BOOL (WINAPI* F)(DWORD,HANDLE,LPVOID*,PDWORD); static F f; if (!f) f=(F)GetProcAddress(Real(),"GetFileVersionInfoByHandle"); return f?f(a,b,c,d):FALSE; }
+
+BOOL WINAPI vb_GetFileVersionInfoExA(DWORD a, LPCSTR b, DWORD c, DWORD d, LPVOID e)
+{ typedef BOOL (WINAPI* F)(DWORD,LPCSTR,DWORD,DWORD,LPVOID); static F f; if (!f) f=(F)GetProcAddress(Real(),"GetFileVersionInfoExA"); return f?f(a,b,c,d,e):FALSE; }
+
 BOOL WINAPI vb_GetFileVersionInfoExW(DWORD a, LPCWSTR b, DWORD c, DWORD d, LPVOID e)
 { typedef BOOL (WINAPI* F)(DWORD,LPCWSTR,DWORD,DWORD,LPVOID); static F f; if (!f) f=(F)GetProcAddress(Real(),"GetFileVersionInfoExW"); return f?f(a,b,c,d,e):FALSE; }
 
 DWORD WINAPI vb_GetFileVersionInfoSizeA(LPCSTR a, LPDWORD b)
 { typedef DWORD (WINAPI* F)(LPCSTR,LPDWORD); static F f; if (!f) f=(F)GetProcAddress(Real(),"GetFileVersionInfoSizeA"); return f?f(a,b):0; }
+
+DWORD WINAPI vb_GetFileVersionInfoSizeExA(DWORD a, LPCSTR b, LPDWORD c)
+{ typedef DWORD (WINAPI* F)(DWORD,LPCSTR,LPDWORD); static F f; if (!f) f=(F)GetProcAddress(Real(),"GetFileVersionInfoSizeExA"); return f?f(a,b,c):0; }
 
 DWORD WINAPI vb_GetFileVersionInfoSizeW(LPCWSTR a, LPDWORD b)
 { typedef DWORD (WINAPI* F)(LPCWSTR,LPDWORD); static F f; if (!f) f=(F)GetProcAddress(Real(),"GetFileVersionInfoSizeW"); return f?f(a,b):0; }

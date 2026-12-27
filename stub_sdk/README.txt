@@ -315,14 +315,14 @@ The first implementation is an isolated ABI surface test:
   VIVOX_RELAY_HOST and VIVOX_RELAY_PORT override the host and port. Setup
   failures are traced when VIVOX_STUB_TRACE=1; device failures do not close a
   healthy relay connection. See relay\README.txt for ticket and compatibility
-  limitations. PTT/mute gating is implemented: subtype 61 (connector_mute_local_mic)'s
-  request +0x38 (a 32-bit normalized bool) is read directly in issue() and
-  forwarded to AudioBridge::set_muted(), which gates whether captured audio
-  is encoded/sent (capture still drains so WASAPI/the accumulator never
-  fall behind). When VIVOX_FORCE_OPEN_MIC=1 is set, the bridge deliberately
-  ignores UT4's stale initial muted=true sync and remains unmuted; without
-  that opt-in, subtype 61 retains its normal PTT behavior. The field's offset
-  and the fact the response is fully ignored by the plugin were confirmed by
+  limitations. PTT/mute gating is implemented: the bridge starts muted, and
+  subtype 61 (connector_mute_local_mic)'s request +0x38 (a 32-bit normalized
+  bool) is read directly in issue() and forwarded to AudioBridge::set_muted(),
+  which gates whether captured audio is encoded/sent (capture still drains so
+  WASAPI/the accumulator never fall behind). Only an explicit UT4 mute/open
+  request changes that gate; VIVOX_FORCE_OPEN_MIC is no longer honored. The
+  field's offset and the fact the response is fully ignored by the plugin were
+  confirmed by
   direct disassembly of the installed plugin's own mute-setter function (plugin
   RVA 0x1B420, which constructs the request via the imported
   vx_req_connector_mute_local_mic_create and writes the bool at +0x38 right

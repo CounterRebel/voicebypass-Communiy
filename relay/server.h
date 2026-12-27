@@ -78,6 +78,8 @@ public:
 				SecureZeroMemory(previous_key.data(), previous_key.size());
 				return false;
 			}
+			account_transport_key_ = ticket_key;
+			has_account_transport_key_ = true;
 			if (previous_ticket_length != 0) {
 				secure::Key previous_ticket_key{};
 				if (previous_ticket_length >= sizeof(previous_ticket_text) ||
@@ -88,9 +90,13 @@ public:
 					SecureZeroMemory(ticket_key.data(), ticket_key.size());
 					return false;
 				}
+				previous_account_transport_key_ = previous_ticket_key;
+				has_previous_account_transport_key_ = true;
 				processor_ = protocol::Processor(ticket_key, previous_ticket_key, &unix_time_now, std::move(bans));
 				SecureZeroMemory(previous_ticket_key.data(), previous_ticket_key.size());
 			} else {
+				previous_account_transport_key_ = secure::Key{};
+				has_previous_account_transport_key_ = false;
 				processor_ = protocol::Processor(ticket_key, &unix_time_now, std::move(bans));
 			}
 			SecureZeroMemory(ticket_key.data(), ticket_key.size());
@@ -98,6 +104,10 @@ public:
 			SecureZeroMemory(previous_ticket_text, sizeof(previous_ticket_text));
 		} else {
 			processor_ = protocol::Processor();
+			account_transport_key_ = secure::Key{};
+			previous_account_transport_key_ = secure::Key{};
+			has_account_transport_key_ = false;
+			has_previous_account_transport_key_ = false;
 		}
 		bool result = start(bindAddress, port, key, has_previous_key ? &previous_key : nullptr, error);
 		SecureZeroMemory(key.data(), key.size());
@@ -231,6 +241,8 @@ private:
 		secure::Key psk{};
 		secure::Nonce client_nonce{};
 		secure::Nonce server_nonce{};
+		secure::AccountId transport_account{};
+		bool has_transport_account = false;
 		secure::Channel channel;
 	};
 
@@ -319,16 +331,32 @@ private:
 		if (!client.authenticated) {
 			if (client.handshake_step == 0) {
 				secure::KeyId incoming_id{};
+				secure::AccountId account_id{};
 				bool has_incoming_id = false;
-				if (!secure::parse_client_hello(wire, client.client_nonce, incoming_id, has_incoming_id)) {
+				bool has_account_id = false;
+				if (!secure::parse_client_hello(wire, client.client_nonce, incoming_id, has_incoming_id,
+					account_id, has_account_id)) {
 					error = "invalid client hello";
 					return false;
 				}
-				if (!has_incoming_id) {
-					// Pre-rotation client: it cannot name a key, so keep the
-					// old (pre-rotation) behavior of always trying the
-					// current key. This is what lets an unrotated client
-					// keep working against a rotation-aware relay.
+				if (has_account_transport_key_) {
+					if (!has_account_id) { error = "account-bound relay credentials are required"; return false; }
+					client.transport_account = account_id;
+					client.has_transport_account = true;
+					secure::Key candidate{};
+					secure::KeyId candidate_id{};
+					bool matched = secure::derive_account_transport_key(account_transport_key_, account_id, candidate, error) &&
+						secure::derive_key_id(candidate, candidate_id, error) && candidate_id == incoming_id;
+					if (matched) {
+						client.psk = candidate;
+					} else if (has_previous_account_transport_key_) {
+						matched = secure::derive_account_transport_key(previous_account_transport_key_, account_id, candidate, error) &&
+							secure::derive_key_id(candidate, candidate_id, error) && candidate_id == incoming_id;
+						if (matched) client.psk = candidate;
+					}
+					SecureZeroMemory(candidate.data(), candidate.size());
+					if (!matched) { error = "unrecognized account relay key"; return false; }
+				} else if (!has_incoming_id) {
 					client.psk = current_key_;
 				} else if (incoming_id == current_key_id_) {
 					client.psk = current_key_;
@@ -363,6 +391,13 @@ private:
 		Frame frame;
 		if (!client.channel.open(wire, frame, error)) return false;
 		auto outcome = processor_.process(id, frame);
+		if (frame.type == protocol::auth_ticket && outcome.status == protocol::Status::ok && client.has_transport_account) {
+			const AccountId* authenticated_account = processor_.account_id(id);
+			if (!authenticated_account || *authenticated_account != client.transport_account) {
+				error = "ticket account does not match transport credentials";
+				return false;
+			}
+		}
 		if (frame.type == protocol::auth_ticket && outcome.status == protocol::Status::unauthenticated) {
 			error = "banned account rejected";
 			return false;
@@ -465,7 +500,11 @@ private:
 	secure::KeyId current_key_id_{};
 	secure::Key previous_key_{};
 	secure::KeyId previous_key_id_{};
+	secure::Key account_transport_key_{};
+	secure::Key previous_account_transport_key_{};
 	bool has_previous_key_ = false;
+	bool has_account_transport_key_ = false;
+	bool has_previous_account_transport_key_ = false;
 	std::function<std::uint64_t()> monotonic_clock_ = [] { return GetTickCount64(); };
 };
 

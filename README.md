@@ -87,14 +87,14 @@ The detailed installation instructions are in the package `README.txt` files.
 ## Security model
 
 The relay does not accept application traffic until the client and server have
-completed a challenge-response handshake using `VIVOX_RELAY_KEY`. After that,
-all relay frames use AES-256-GCM with direction-specific keys, authenticated
-metadata, sequence numbers, tamper detection, and replay rejection.
-
-The relay key is a shared secret for the test group. It is not a UT4 account
-password and must not be committed to source control, posted publicly, or sent
-through an unsecured channel. If the key is exposed, generate a new one and
-restart the relay and all clients.
+completed a challenge-response handshake using an account-specific transport
+key derived by the ticket service after verified enrollment. The account ID is
+bound into the client hello; ticket-enabled relays derive the expected key from
+`VIVOX_TICKET_KEY` and reject legacy deployment-wide shared-key handshakes.
+After that, all relay frames use AES-256-GCM with direction-specific keys,
+authenticated metadata, sequence numbers, tamper detection, and replay
+rejection. One enrolled player therefore cannot authenticate as the relay to a
+different account or derive another player's session keys from observed nonces.
 
 Team and match claims are not verified by the relay. Account authentication
 proves neither match membership nor team, and a modified client can listen to
@@ -115,6 +115,18 @@ See `relay\README.txt` for the missing trusted game-server authority.
   the installed server, `C:\ProgramData\UT4VoiceRelay\relay.log`. It does not
   log audio content. There is no automatic log rotation or retention policy;
   the file is managed by whoever operates that relay instance.
+- **Client diagnostics**: client-side tracing is disabled by default. Set
+  `VIVOX_STUB_TRACE=1` to enable `%TEMP%\vivox_stub_trace.log`, or set
+  `VOICEBYPASS_TRACE=1` to enable the overlay's `VoiceBypass.log`. Each client
+  log is capped at 1 MiB and is truncated before the next entry would exceed
+  that limit.
+- **Voice hook mode**: `version.dll` installs its Present and game-state hooks
+  only when the Community Launcher starts the game with
+  `NCP_CONVERGENCE_MODE=session`. Normal launches and launches with voice
+  disabled use `NCP_CONVERGENCE_MODE=disabled` and leave the proxy inactive.
+- **Overlay build safety**: the overlay validates the loaded UT4 module's PE
+  timestamp and image size before installing hooks. Unknown game builds are
+  left untouched rather than using stale native-memory offsets.
 
 ## Building
 
@@ -230,8 +242,9 @@ for its existing game-file installation and recovery path.
 3. **Support hardening — complete**
    Credential renewal, safe protected-folder installation and restore,
    end-to-end launch testing, deeper diagnostics, relay-failure recovery, and
-   the `VIVOX_RELAY_KEY` rotation procedure are implemented. The community
-   launcher also has a signed, published `convergence` manifest entry, so the
+   account-transport credential rotation through `VIVOX_TICKET_KEY` are
+   implemented. The community launcher also has a signed, published
+   `convergence` manifest entry, so the
    Add-ons tab can offer Convergence to players.
 
 4. **Production decisions — complete**

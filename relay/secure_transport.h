@@ -20,8 +20,10 @@ namespace voice_relay::secure {
 
 using Key = std::array<std::uint8_t, 32>;
 using Nonce = std::array<std::uint8_t, 32>;
+using AccountId = std::array<std::uint8_t, 16>;
 
 constexpr std::uint8_t version = 1;
+constexpr std::uint8_t account_bound_version = 2;
 constexpr std::uint8_t client_hello = 0xF0;
 constexpr std::uint8_t server_hello = 0xF1;
 constexpr std::uint8_t client_auth = 0xF2;
@@ -145,7 +147,16 @@ inline bool derive_key_id(const Key& key, KeyId& id, std::string& error) {
 	Key mac{};
 	if (!hmac_sha256(key, label, mac, error)) return false;
 	std::copy_n(mac.begin(), id.size(), id.begin());
+	SecureZeroMemory(mac.data(), mac.size());
 	return true;
+}
+
+inline bool derive_account_transport_key(const Key& ticket_key, const AccountId& account_id,
+	Key& transport_key, std::string& error) {
+	static const std::uint8_t label[] = {'u', 't', '4', '-', 'r', 'e', 'l', 'a', 'y', '-', 'a', 'c', 'c', 'o', 'u', 'n', 't', '-', 'p', 's', 'k'};
+	std::vector<std::uint8_t> input(std::begin(label), std::end(label));
+	input.insert(input.end(), account_id.begin(), account_id.end());
+	return hmac_sha256(ticket_key, input, transport_key, error);
 }
 
 inline std::vector<std::uint8_t> transcript(std::string_view label, const Nonce& client_nonce, const Nonce& server_nonce) {
@@ -404,13 +415,32 @@ inline Frame make_client_hello(const Nonce& nonce, const KeyId& key_id) {
 	return frame;
 }
 
-// Accepts both the pre-rotation payload size (no key id) and the rotation-
-// aware payload size (with key id), so a relay can be upgraded ahead of its
-// clients -- or a client ahead of its relay -- without breaking the other
-// side mid-migration. has_key_id tells the caller which format was received;
-// key_id is left zero-filled when it was absent.
-inline bool parse_client_hello(const Frame& frame, Nonce& nonce, KeyId& key_id, bool& has_key_id) {
-	if (frame.type != client_hello || frame.payload.empty() || frame.payload[0] != version) return false;
+inline Frame make_account_client_hello(const Nonce& nonce, const AccountId& account_id, const KeyId& key_id) {
+	Frame frame;
+	frame.type = client_hello;
+	frame.payload.reserve(1 + nonce.size() + account_id.size() + key_id.size());
+	frame.payload.push_back(account_bound_version);
+	frame.payload.insert(frame.payload.end(), nonce.begin(), nonce.end());
+	frame.payload.insert(frame.payload.end(), account_id.begin(), account_id.end());
+	frame.payload.insert(frame.payload.end(), key_id.begin(), key_id.end());
+	return frame;
+}
+
+inline bool parse_client_hello(const Frame& frame, Nonce& nonce, KeyId& key_id, bool& has_key_id,
+	AccountId& account_id, bool& has_account_id) {
+	if (frame.type != client_hello || frame.payload.empty()) return false;
+	has_account_id = false;
+	account_id.fill(0);
+	if (frame.payload[0] == account_bound_version &&
+		frame.payload.size() == 1 + nonce.size() + account_id.size() + key_id.size()) {
+		std::copy_n(frame.payload.begin() + 1, nonce.size(), nonce.begin());
+		std::copy_n(frame.payload.begin() + 1 + nonce.size(), account_id.size(), account_id.begin());
+		std::copy(frame.payload.begin() + 1 + nonce.size() + account_id.size(), frame.payload.end(), key_id.begin());
+		has_key_id = true;
+		has_account_id = true;
+		return true;
+	}
+	if (frame.payload[0] != version) return false;
 	if (frame.payload.size() == 1 + nonce.size()) {
 		std::copy(frame.payload.begin() + 1, frame.payload.end(), nonce.begin());
 		key_id.fill(0);
@@ -424,6 +454,12 @@ inline bool parse_client_hello(const Frame& frame, Nonce& nonce, KeyId& key_id, 
 		return true;
 	}
 	return false;
+}
+
+inline bool parse_client_hello(const Frame& frame, Nonce& nonce, KeyId& key_id, bool& has_key_id) {
+	AccountId account_id{};
+	bool has_account_id = false;
+	return parse_client_hello(frame, nonce, key_id, has_key_id, account_id, has_account_id);
 }
 
 inline bool make_server_hello(const Key& psk, const Nonce& client_nonce, const Nonce& server_nonce,
