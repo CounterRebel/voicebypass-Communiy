@@ -58,12 +58,10 @@
 
 namespace {
 
-// This project's own deployed ticket_service (Contabo VPS running
-// ticket_service.exe behind Caddy's automatic HTTPS, using the free sslip.io
-// wildcard-DNS service so a real certificate can be issued without owning a
-// domain). Update this and rebuild if the ticket service ever moves to a
-// different VPS/IP, same as RELAY_HOST in src\client_installer.cpp.
-constexpr const char* kDefaultTicketHost = "45-66-136-15.sslip.io";
+// This project's own deployed ticket_service behind Caddy's automatic HTTPS.
+// Update this and rebuild if the ticket service ever moves to a different
+// hostname, same as RELAY_HOST in src\client_installer.cpp.
+constexpr const char* kDefaultTicketHost = "voice.ut4convergence.com";
 
 std::wstring widen(const std::string& text) { return ticket_service::widen_utf8(text); }
 
