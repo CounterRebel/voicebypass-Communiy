@@ -31,8 +31,8 @@ int main() {
 	};
 	SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", nullptr);
 	SetEnvironmentVariableW(L"NCP_CONVERGENCE_SESSION_FILE", nullptr);
-	check(SessionCredentials::mode() == SessionCredentials::Mode::legacy,
-		"missing mode preserves legacy credential behavior");
+	check(SessionCredentials::mode() == SessionCredentials::Mode::disabled,
+		"missing mode disables isolated voice behavior");
 	SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", "disabled");
 	check(SessionCredentials::mode() == SessionCredentials::Mode::disabled,
 		"disabled mode is explicit");

@@ -53,17 +53,12 @@ public:
 private:
 	CRITICAL_SECTION cs_;
 };
-// Diagnostic tracing: emits a timestamped, thread-tagged line per call to
-// %TEMP%\\vivox_stub_trace.log so a live run can be correlated against
-// UnrealTournament.log without attaching a debugger. Previously opt-in via
-// VIVOX_STUB_TRACE=1, but that requires the variable to survive an entire
-// launcher -> voice_login.exe -> UE4-Win64-Shipping.exe process chain, which
-// is an easy, silent way to end up completely blind during a live
-// investigation (no trace file at all, indistinguishable from "nothing
-// happened"). Always on now; each write is a single buffered append guarded
-// by its own lock, so the cost of leaving this enabled is negligible.
+// Diagnostic tracing is opt-in so normal gameplay does not persist device,
+// player, room, or mute-target data to disk.
 bool traceEnabled() {
-	return true;
+	char value[8]{};
+	const DWORD length = GetEnvironmentVariableA("VIVOX_STUB_TRACE", value, sizeof(value));
+	return length > 0 && length < sizeof(value) && value[0] == '1';
 }
 // fopen's default sharing mode can transiently fail when two threads append
 // to the same file at nearly the same instant (observed as silently missing
@@ -989,7 +984,13 @@ void destroyMessage(void* message) {
 }
 
 bool queueSyntheticContinuationEvents(std::uint64_t generation, void* request, std::uint32_t subtype) {
-	if (!STUB_SYNTHETIC_SUCCESS_RESPONSES || (subtype != 6 && subtype != 8)) return true;
+#if !STUB_SYNTHETIC_SUCCESS_RESPONSES
+	(void)generation;
+	(void)request;
+	(void)subtype;
+	return true;
+#else
+	if (subtype != 6 && subtype != 8) return true;
 	const char* groupName = nullptr;
 	const char* sessionName = nullptr;
 	if (subtype == 6) {
@@ -1040,6 +1041,7 @@ bool queueSyntheticContinuationEvents(std::uint64_t generation, void* request, s
 		return true;
 	};
 	return queueEvent(20, 0, 0, false) && queueEvent(21, 0, 0, false) && queueEvent(26, 0, 0, true);
+#endif
 }
 
 // Synthesizes the one real (non-test-only) continuation this project has so
@@ -1520,7 +1522,9 @@ int issue(void* request, int* count) {
 		// before being trusted to the same standard as the flags above.
 		write32(response, 0x1C, 0);
 		write32(response, 0x20, 0);
-	} else if (STUB_SYNTHETIC_SUCCESS_RESPONSES && (subtype == 1 || subtype == 6 || subtype == 8 || subtype == 131)) {
+	}
+#if STUB_SYNTHETIC_SUCCESS_RESPONSES
+	else if (subtype == 1 || subtype == 6 || subtype == 8 || subtype == 131) {
 		write32(response, 0x1C, 0);
 		write32(response, 0x20, 0);
 		writePointer(response, 0x30, request);
@@ -1551,6 +1555,7 @@ int issue(void* request, int* count) {
 		write32(response, 0x1C, 1);
 		write32(response, 0x20, kRequestNotImplemented);
 	}
+#endif
 	std::uint32_t status = 0;
 	std::memcpy(&status, static_cast<unsigned char*>(response) + 0x1C, sizeof(status));
 	stubTracef("issue: subtype=%u response=%p status=0x1C=%u", subtype, response, status);

@@ -36,7 +36,7 @@ public:
 	static Mode mode() {
 		char value[16]{};
 		const DWORD length = GetEnvironmentVariableA("NCP_CONVERGENCE_MODE", value, static_cast<DWORD>(sizeof(value)));
-		if (length == 0) return Mode::legacy;
+		if (length == 0) return Mode::disabled;
 		if (length >= sizeof(value)) return Mode::invalid;
 		const std::string text(value, length);
 		if (text == "disabled") return Mode::disabled;
