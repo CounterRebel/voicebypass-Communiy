@@ -607,6 +607,7 @@ struct AudioBridgeLogHookInstaller {
 bool resolveRelayConfig(stub_sdk::ConnectionConfig& config, std::string& error) {
 	std::wstring path;
 	if (!stub_sdk::connection_config_path(path, error)) return false;
+	if (!stub_sdk::read_connection_config(path, config, error)) return false;
 	char value[256]{};
 	DWORD length = GetEnvironmentVariableA("VIVOX_RELAY_HOST", value, sizeof(value));
 	if (length > 0 && length < sizeof(value)) config.host = value;
@@ -618,7 +619,7 @@ bool resolveRelayConfig(stub_sdk::ConnectionConfig& config, std::string& error) 
 		if (end != port && *end == '\0' && parsed > 0 && parsed <= 65535)
 			config.port = static_cast<std::uint16_t>(parsed);
 	}
-	return stub_sdk::read_connection_config(path, config, error);
+	return true;
 }
 
 bool forceOpenMicEnabled() {
