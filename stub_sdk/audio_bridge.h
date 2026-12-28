@@ -210,8 +210,14 @@ private:
 			~ComGuard() { if (owned) CoUninitialize(); }
 		} comGuard{comInitialized};
 		if (!comInitialized && log_hook) log_hook("audio-bridge: COM initialization failed; relay remains available");
+		// Session mode only means "use the isolated per-launch credential
+		// file" when the launcher actually wrote one. The standalone voice
+		// client sets NCP_CONVERGENCE_MODE=session (to enable version.dll's
+		// hooks) without ever writing NCP_CONVERGENCE_SESSION_FILE, so it
+		// must keep using its own persistent account-bound ticket instead of
+		// failing closed forever waiting on a file that will never exist.
 		const bool isolated_session = voice_relay::SessionCredentials::mode() ==
-			voice_relay::SessionCredentials::Mode::session;
+			voice_relay::SessionCredentials::Mode::session && voice_relay::SessionCredentials::has_session_file();
 		std::uint64_t nextTicketAttempt = 0;
 		std::uint64_t nextTicketReload = 0;
 		std::uint64_t nextAudioAttempt = 0;

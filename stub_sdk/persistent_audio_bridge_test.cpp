@@ -13,6 +13,13 @@ std::string room() { return in_match.load() ? "match" : ""; }
 
 int main() {
 	using namespace voice_relay;
+	// Same mode the standalone voice client's Start-UT4Voice.ps1 sets to
+	// enable version.dll's hooks. It deliberately never writes
+	// NCP_CONVERGENCE_SESSION_FILE (that is only the isolated launcher's
+	// job), so this exercises the persistent, account-bound TicketStore path
+	// rather than the isolated per-launch session file path.
+	SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", "session");
+	SetEnvironmentVariableW(L"NCP_CONVERGENCE_SESSION_FILE", nullptr);
 	secure::Key transport{}, signing{};
 	transport.fill(17);
 	signing.fill(39);
@@ -88,5 +95,6 @@ int main() {
 	if (!TicketStore::clear() || !TicketStore::clear(secure::enrolled_key_path())) {
 		std::fprintf(stderr, "could not remove test credentials\n"); ++failures;
 	}
+	SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", nullptr);
 	return failures ? 1 : 0;
 }

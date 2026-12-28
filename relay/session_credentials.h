@@ -44,6 +44,20 @@ public:
 		return Mode::invalid;
 	}
 
+	// NCP_CONVERGENCE_MODE=session is required both by the isolated launcher
+	// (which also writes NCP_CONVERGENCE_SESSION_FILE) and by the standalone
+	// voice client (which only sets the mode, to enable version.dll's hooks,
+	// and has no per-launch session file to hand off). Without this check the
+	// standalone client would be stuck trying to decrypt a session file that
+	// was never written -- forever failing closed instead of falling back to
+	// its own persistent, account-bound ticket (see TicketStore).
+	static bool has_session_file() {
+		wchar_t path[32768]{};
+		const DWORD length = GetEnvironmentVariableW(L"NCP_CONVERGENCE_SESSION_FILE", path,
+			static_cast<DWORD>(std::size(path)));
+		return length > 0 && length < std::size(path);
+	}
+
 	static bool load(std::vector<std::uint8_t>& ticket, secure::Key& key, std::string& error) {
 		ticket.clear();
 		key.fill(0);
