@@ -93,11 +93,6 @@ int main() {
 	check(valid_curl_https_host(L"voice.ut4convergence.com") &&
 		!valid_curl_https_host(L"voice.ut4convergence.com\" --insecure"),
 		"curl enrollment fallback accepts only safe DNS host names");
-	std::wstring bundled_curl;
-	check(module_sibling_path(L"curl-openssl.exe", bundled_curl) &&
-		bundled_curl.size() > std::wstring(L"curl-openssl.exe").size() &&
-		bundled_curl.substr(bundled_curl.size() - std::wstring(L"curl-openssl.exe").size()) == L"curl-openssl.exe",
-		"LibreSSL curl fallback resolves beside voice_login independently of the game path");
 	check(!curl_https_post(L"voice.ut4convergence.com", 443, L"/other", "{}", curl_response, error) &&
 		error == "curl enrollment fallback rejected the service URL",
 		"curl enrollment fallback is restricted to the enrollment endpoint");
@@ -157,13 +152,28 @@ int main() {
 		resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
 		resolved_ticket_host == L"voice.ut4convergence.com" && resolved_ticket_port == 443 && error.empty(),
 		"missing ticket-service host uses the owned HTTPS endpoint");
-	check(_putenv_s("VIVOX_TICKET_HOST", "45-66-136-15.sslip.io") == 0 &&
+	check(_putenv_s("VIVOX_TICKET_HOST", "45-66-136-15.SSLIP.IO") == 0 &&
 		resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
 		resolved_ticket_host == L"voice.ut4convergence.com" && resolved_ticket_port == 443 &&
 		env_or("VIVOX_TICKET_HOST", "") == "voice.ut4convergence.com",
 		"stale sslip ticket-service host is repaired before enrollment");
-	check(_putenv_s("VIVOX_TICKET_HOST", "voice.ut4convergence.com") == 0,
-		"owned ticket-service host is configured for legacy helper tests");
+	check(_putenv_s("VIVOX_TICKET_HOST", "45.66.136.15") == 0 &&
+		resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		resolved_ticket_host == L"voice.ut4convergence.com" && resolved_ticket_port == 443,
+		"stale numeric ticket-service host is repaired before enrollment");
+	error.clear();
+	check(_putenv_s("VIVOX_TICKET_HOST", "attacker.invalid") == 0 &&
+		!resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		error == "VIVOX_TICKET_HOST must be voice.ut4convergence.com",
+		"unknown ticket-service host overrides are rejected");
+	error.clear();
+	check(_putenv_s("VIVOX_TICKET_HOST", "voice.ut4convergence.com") == 0 &&
+		_putenv_s("VIVOX_TICKET_PORT", "444") == 0 &&
+		!resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		error == "VIVOX_TICKET_PORT must be 443 for voice.ut4convergence.com",
+		"non-HTTPS ticket-service port overrides are rejected");
+	check(_putenv_s("VIVOX_TICKET_PORT", "443") == 0,
+		"owned ticket-service endpoint is configured for legacy helper tests");
 	error.clear();
 	reset();
 	check(refresh_login(L"test.invalid", "Basic test", error), "automatic refresh renews both voice and game credentials");

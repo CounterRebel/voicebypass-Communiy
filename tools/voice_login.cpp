@@ -83,10 +83,17 @@ constexpr char ticket_service_host[] = "voice.ut4convergence.com";
 
 bool resolve_ticket_service(std::wstring& host, unsigned short& port, std::string& error) {
 	const std::string configured = env_or("VIVOX_TICKET_HOST", ticket_service_host);
-	const bool stale_override = configured.find("sslip.io") != std::string::npos ||
-		std::all_of(configured.begin(), configured.end(), [](unsigned char c) {
-			return (c >= '0' && c <= '9') || c == '.';
-		});
+	std::string normalized = configured;
+	std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char c) {
+		return static_cast<char>(std::tolower(c));
+	});
+	const std::string sslip_suffix = ".sslip.io";
+	const bool stale_sslip = normalized.size() > sslip_suffix.size() &&
+		normalized.compare(normalized.size() - sslip_suffix.size(), sslip_suffix.size(), sslip_suffix) == 0;
+	const bool stale_ip = std::all_of(normalized.begin(), normalized.end(), [](unsigned char c) {
+		return (c >= '0' && c <= '9') || c == '.';
+	});
+	const bool stale_override = stale_sslip || stale_ip;
 	if (_stricmp(configured.c_str(), ticket_service_host) != 0 && !stale_override) {
 		error = "VIVOX_TICKET_HOST must be voice.ut4convergence.com";
 		return false;
@@ -895,39 +902,22 @@ bool wininet_https_post(const std::wstring& host, unsigned short port, const std
 	return true;
 }
 
-bool module_sibling_path(const std::wstring& name, std::wstring& path) {
-	std::vector<wchar_t> module(32768);
-	const DWORD length = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
-	if (length == 0 || length >= module.size()) return false;
-	path.assign(module.data(), length);
-	const std::size_t slash = path.find_last_of(L"\\/");
-	if (slash == std::wstring::npos) return false;
-	path.resize(slash + 1);
-	path += name;
-	return true;
-}
-
 bool curl_https_post(const std::wstring& host, unsigned short port, const std::wstring& path,
 	const std::string& body, std::string& response, std::string& error) {
 	if (!valid_curl_https_host(host) || path != L"/enroll") {
 		error = "curl enrollment fallback rejected the service URL";
 		return false;
 	}
-	std::wstring curl_path;
-	bool bundled = module_sibling_path(L"curl-openssl.exe", curl_path) &&
-		GetFileAttributesW(curl_path.c_str()) != INVALID_FILE_ATTRIBUTES;
-	if (!bundled) {
-		wchar_t system_directory[MAX_PATH]{};
-		const UINT system_length = GetSystemDirectoryW(system_directory, MAX_PATH);
-		if (system_length == 0 || system_length >= MAX_PATH) {
-			error = "could not resolve an HTTPS fallback executable";
-			return false;
-		}
-		curl_path = std::wstring(system_directory, system_length) + L"\\curl.exe";
-		if (GetFileAttributesW(curl_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-			error = "no HTTPS fallback executable is available";
-			return false;
-		}
+	wchar_t system_directory[MAX_PATH]{};
+	const UINT system_length = GetSystemDirectoryW(system_directory, MAX_PATH);
+	if (system_length == 0 || system_length >= MAX_PATH) {
+		error = "could not resolve the Windows HTTPS fallback executable";
+		return false;
+	}
+	const std::wstring curl_path = std::wstring(system_directory, system_length) + L"\\curl.exe";
+	if (GetFileAttributesW(curl_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+		error = "the Windows HTTPS fallback executable is unavailable";
+		return false;
 	}
 
 	SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, TRUE};
@@ -954,8 +944,7 @@ bool curl_https_post(const std::wstring& host, unsigned short port, const std::w
 	std::wstring url = L"https://" + host;
 	if (port != INTERNET_DEFAULT_HTTPS_PORT) url += L":" + std::to_wstring(port);
 	url += path;
-	std::wstring command = (bundled ? L"curl-openssl.exe" : L"curl.exe");
-	if (bundled) command += L" --http1.1 --tlsv1.2 --tls-max 1.2";
+	std::wstring command = L"curl.exe";
 	command += L" --proto =https --silent --show-error --ssl-revoke-best-effort "
 		L"--connect-timeout 10 --max-time 30 --request POST --header \"Content-Type: application/json\" "
 		L"--data-binary @- --write-out \"\\n%{http_code}\" --url \"" + url + L"\"";

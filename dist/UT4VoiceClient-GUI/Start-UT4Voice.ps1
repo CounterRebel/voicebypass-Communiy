@@ -6,8 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PublisherThumbprint = '75124CE39DA8C5ADCA4D2A9A2BB969F418B1B661'
-$PayloadFiles = @('voice_login.exe', 'version.dll', 'vivoxsdk_x64.dll', 'UT4VoiceClient-GUI-Installer.exe', 'Start-UT4Voice.ps1',
-	'curl-openssl.exe', 'CURL-COPYING.txt')
+$PayloadFiles = @('voice_login.exe', 'version.dll', 'vivoxsdk_x64.dll', 'UT4VoiceClient-GUI-Installer.exe', 'Start-UT4Voice.ps1')
 $PackageFiles = $PayloadFiles + @('client-release.json', 'client-release.p7s')
 
 function Get-Sha256Hash([string]$Path) {

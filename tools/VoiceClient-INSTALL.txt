@@ -37,12 +37,10 @@ In deathmatch, voice and speaking indicators are shared with players in the
 same match. Team modes remain team-scoped. Push-to-talk and player mute still
 apply.
 
-The package includes the official curl for Windows LibreSSL build as a final
-HTTPS enrollment fallback when the local Windows Schannel/LSA stack cannot
-complete TLS. The fallback uses TLS 1.2 and HTTP/1.1 for compatibility with
-older service TLS endpoints. Its license is included as CURL-COPYING.txt.
-Certificate and hostname validation remain enabled. The ticket service uses
-voice.ut4convergence.com by default and repairs known stale sslip.io/IP overrides.
+Certificate and hostname validation remain enabled for voice enrollment. The
+ticket service uses voice.ut4convergence.com by default and repairs known stale
+sslip.io/IP overrides before connecting. Native Windows HTTPS is used first,
+with the Windows System32 curl transport retained only as a final fallback.
 Relay host and port settings remain independent from ticket enrollment.
 
 This is unofficial community software, not affiliated with or endorsed by

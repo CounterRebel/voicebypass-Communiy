@@ -735,8 +735,7 @@ bool apply_client_update(const std::wstring& root, const std::wstring& package, 
 		{L"version.dll", directory + L"\\version.dll"},
 		{L"vivoxsdk_x64.dll", directory + L"\\vivoxsdk_x64.dll"},
 		{L"UT4VoiceClient-GUI-Installer.exe", directory + L"\\UT4VoiceClient-Uninstaller.exe"}};
-	for (const auto& name : {L"voice_login.exe", L"Start-UT4Voice.ps1", L"curl-openssl.exe", L"CURL-COPYING.txt",
-		L"client-release.json", L"client-release.p7s"})
+	for (const auto& name : {L"voice_login.exe", L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s"})
 		files.emplace_back(name, directory + L"\\" + name);
 	const std::wstring suffix = L".voice-update-" + std::to_wstring(GetCurrentProcessId());
 	std::vector<bool> existed;
@@ -840,7 +839,7 @@ void install(HWND window) {
 		return;
 	}
 	for (const auto& name : {L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s",
-		L"version.dll", L"vivoxsdk_x64.dll", L"curl-openssl.exe", L"CURL-COPYING.txt"}) {
+		L"version.dll", L"vivoxsdk_x64.dll"}) {
 		if (!copy_file(module_directory() + L"\\" + name, g_install_dir + L"\\" + name)) {
 			show_error(window, L"Could not install the client support files. Installation is incomplete.");
 			return;
