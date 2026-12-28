@@ -73,8 +73,7 @@ int main() {
 	check(ok && bridge.relay_connected() && server.connection_count() == 1 && !bridge.active(),
 		"menu establishes one authenticated relay connection without opening audio");
 	check(bridge.muted(), "menu keeps the microphone muted outside a game server");
-	bridge.set_muted(true);
-	check(bridge.muted(), "PTT state cannot open the microphone outside a game server");
+	check(bridge.muted(), "the default mute state cannot open the microphone outside a game server");
 	peerStarted = peer.start("127.0.0.1", server.port(), bytes, GetTickCount64(), error) && peer.set_room("match", error);
 	ok = ok && peerStarted && pump(1500) && peer.in_desired_room();
 	in_match.store(true);
@@ -85,6 +84,8 @@ int main() {
 	bridge.set_muted(false);
 	bridge.set_voice_chat_enabled(false);
 	check(bridge.muted(), "in-game Voice Chat checkbox mutes capture and playback");
+	bridge.set_audio_enabled(true);
+	check(bridge.muted(), "session-add cannot bypass an unticked Voice Chat checkbox");
 	bridge.set_voice_chat_enabled(true);
 	check(!bridge.muted(), "in-game Voice Chat re-enable restores capture and playback");
 	check(!bridge.muted(), "in-game unmute re-enables capture");

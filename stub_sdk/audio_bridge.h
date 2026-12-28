@@ -129,16 +129,11 @@ public:
 	// state differs from its last-sent one, so this flag should not be
 	// clobbered by a session transition it never asked to be told about).
 	//
-	// Default starts unmuted (see muted_ below): a live-traced playthrough
-	// showed the plugin can go an entire match without ever issuing a
-	// subtype-61 request at all, not just skipping a later unmute. If this
-	// mirror defaulted to muted, a player whose PTT binding/mode never
-	// triggers that request would be permanently and silently voiceless
-	// with no way to self-unmute. This previously required a separate
-	// VIVOX_FORCE_OPEN_MIC launch-script override (removed in fafb3c2); it
-	// is restored here as the bridge's own default so every install gets it
-	// without relying on the launch script, while a real subtype-61 request
-	// still immediately takes effect and overrides this default either way.
+	// The bridge starts muted and only an explicit subtype-61 unmute request
+	// from the game can open capture after the room and Voice Chat gates pass.
+	// This is deliberately fail-closed: if a game trace never sends its
+	// initial mute-state request, a push-to-talk player cannot transmit for an
+	// entire match merely because the cached default happened to be open.
 	void set_muted(bool muted) { muted_.store(muted); }
 	void set_voice_chat_enabled(bool enabled) { voice_chat_enabled_.store(enabled); }
 	bool voice_chat_enabled() const { return voice_chat_enabled_.load(); }
@@ -589,7 +584,7 @@ private:
 	std::atomic<bool> audio_enabled_{false};
 	std::atomic<bool> room_active_{false};
 	std::atomic<bool> voice_chat_enabled_{true};
-	std::atomic<bool> muted_{false};
+	std::atomic<bool> muted_{true};
 	mutable std::mutex participant_mutex_;
 	std::vector<std::string> muted_participants_;
 

@@ -220,7 +220,6 @@ std::string g_own_party_id;
 LONG g_live_speaker_color = vb_mic_overlay::color_unknown;
 ULONGLONG g_live_match_room_changed_tick = 0;
 bool g_live_free_for_all = false;
-bool g_ignore_initial_open_mic_sync = false;
 stub_sdk::MatchColorTracker g_match_color_tracker;
 stub_sdk::MatchRoomTracker g_match_room_tracker;
 std::string g_live_match_room;
@@ -668,12 +667,6 @@ bool resolveRelayConfig(stub_sdk::ConnectionConfig& config, std::string& error) 
 			config.port = static_cast<std::uint16_t>(parsed);
 	}
 	return true;
-}
-
-bool forceOpenMicEnabled() {
-	char value[8]{};
-	DWORD length = GetEnvironmentVariableA("VIVOX_FORCE_OPEN_MIC", value, sizeof(value));
-	return length > 0 && length < sizeof(value) && value[0] == '1';
 }
 
 #endif
@@ -1792,14 +1785,8 @@ int vx_initialize3(const void* config, std::size_t size) {
 		static_cast<unsigned long long>(g_generation));
 	guard.unlock();
 #if STUB_REAL_AUDIO
-	// Spectators can enter tracking mode without a session-add callback. Seed
-	// the open-mic startup-mute guard here so their first mute sync cannot
-	// permanently suppress capture before subtype 8 is ever observed.
-	g_ignore_initial_open_mic_sync = forceOpenMicEnabled();
-	if (g_ignore_initial_open_mic_sync) {
-		g_audio_bridge.set_muted(false);
-		stubTracef("audio-bridge: initialized open-mic startup guard");
-	}
+	// Tracking mode can begin before a session-add callback, but capture remains
+	// fail-closed until the game explicitly sends its unmute request.
 	g_audio_bridge.start_tracking(relay_config.host, relay_config.port);
 #endif
 	return 0;
