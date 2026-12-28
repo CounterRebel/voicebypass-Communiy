@@ -40,6 +40,31 @@ inline std::string url_encode(const std::string& text) {
 	return out;
 }
 
+inline void CALLBACK winhttp_status_callback(HINTERNET, DWORD_PTR context, DWORD status,
+	LPVOID status_information, DWORD status_information_length) {
+	if (status != WINHTTP_CALLBACK_STATUS_SECURE_FAILURE || context == 0 ||
+		status_information == nullptr || status_information_length < sizeof(DWORD)) return;
+	*reinterpret_cast<DWORD*>(context) |= *static_cast<DWORD*>(status_information);
+}
+
+inline std::string secure_failure_description(DWORD flags) {
+	std::vector<std::string> reasons;
+	if (flags & WINHTTP_CALLBACK_STATUS_FLAG_CERT_REV_FAILED) reasons.push_back("certificate revocation check failed");
+	if (flags & WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CERT) reasons.push_back("invalid certificate");
+	if (flags & WINHTTP_CALLBACK_STATUS_FLAG_CERT_REVOKED) reasons.push_back("certificate revoked");
+	if (flags & WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CA) reasons.push_back("untrusted certificate authority");
+	if (flags & WINHTTP_CALLBACK_STATUS_FLAG_CERT_CN_INVALID) reasons.push_back("certificate name mismatch");
+	if (flags & WINHTTP_CALLBACK_STATUS_FLAG_CERT_DATE_INVALID) reasons.push_back("certificate date invalid");
+	if (flags & WINHTTP_CALLBACK_STATUS_FLAG_SECURITY_CHANNEL_ERROR) reasons.push_back("Schannel security error");
+	if (reasons.empty()) return "TLS secure-channel failure (Windows reported no certificate details)";
+	std::string text = "TLS secure-channel failure: ";
+	for (std::size_t i = 0; i < reasons.size(); ++i) {
+		if (i != 0) text += ", ";
+		text += reasons[i];
+	}
+	return text;
+}
+
 // Issues one blocking, always-TLS HTTPS request and reads a bounded response
 // body. extra_headers/content_type/body/response are all UTF-8. Returns
 // false (with error set) on any transport failure or a non-200 response, so
@@ -54,10 +79,16 @@ inline bool https_request_once(const std::wstring& host, INTERNET_PORT port, con
 	HINTERNET session = WinHttpOpen(L"UT4VoiceRelay/1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
 		WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
 	if (!session) { error = "WinHttpOpen failed: " + std::to_string(GetLastError()); transport_failure = true; return false; }
-	// A hung remote endpoint must not hang the caller forever. 10s tolerates a
-	// slow TLS handshake (e.g. the ticket service mid-restart) without hanging
-	// the CLI for an unreasonable amount of time.
-	WinHttpSetTimeouts(session, 10000, 10000, 10000, 10000);
+	DWORD secure_protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+	if (!WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &secure_protocols, sizeof(secure_protocols))) {
+		error = "Could not enable TLS 1.2: " + std::to_string(GetLastError());
+		transport_failure = true;
+		WinHttpCloseHandle(session);
+		return false;
+	}
+	// DNS should fail quickly, but a slow TCP or TLS handshake gets enough time
+	// to complete without hanging account setup indefinitely.
+	WinHttpSetTimeouts(session, 10000, 30000, 30000, 30000);
 	HINTERNET connection = WinHttpConnect(session, host.c_str(), port, 0);
 	if (!connection) {
 		error = "WinHttpConnect failed: " + std::to_string(GetLastError());
@@ -74,14 +105,29 @@ inline bool https_request_once(const std::wstring& host, INTERNET_PORT port, con
 		WinHttpCloseHandle(session);
 		return false;
 	}
+	DWORD secure_failure_flags = 0;
+	if (WinHttpSetStatusCallback(request_handle, winhttp_status_callback,
+		WINHTTP_CALLBACK_FLAG_SECURE_FAILURE, 0) == WINHTTP_INVALID_STATUS_CALLBACK) {
+		error = "Could not enable TLS diagnostics: " + std::to_string(GetLastError());
+		transport_failure = true;
+		WinHttpCloseHandle(request_handle);
+		WinHttpCloseHandle(connection);
+		WinHttpCloseHandle(session);
+		return false;
+	}
 	std::wstring headers = widen_utf8(extra_headers);
 	if (!content_type.empty()) headers += L"Content-Type: " + widen_utf8(content_type) + L"\r\n";
 	bool ok = WinHttpSendRequest(request_handle,
 		headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
 		headers.empty() ? 0 : static_cast<DWORD>(headers.size()),
 		body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(body.data()),
-		static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()), 0);
-	if (ok) ok = WinHttpReceiveResponse(request_handle, nullptr);
+		static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()),
+		reinterpret_cast<DWORD_PTR>(&secure_failure_flags));
+	DWORD request_error = ok ? ERROR_SUCCESS : GetLastError();
+	if (ok && !WinHttpReceiveResponse(request_handle, nullptr)) {
+		ok = false;
+		request_error = GetLastError();
+	}
 	DWORD status_code = 0;
 	if (ok) {
 		DWORD size = sizeof(status_code);
@@ -93,13 +139,23 @@ inline bool https_request_once(const std::wstring& host, INTERNET_PORT port, con
 		response.clear();
 		for (;;) {
 			DWORD available = 0;
-			if (!WinHttpQueryDataAvailable(request_handle, &available)) { ok = false; transport_failure = true; break; }
+			if (!WinHttpQueryDataAvailable(request_handle, &available)) {
+				ok = false;
+				transport_failure = true;
+				request_error = GetLastError();
+				break;
+			}
 			if (available == 0) break;
 			// Bounded: none of this project's calls ever need more than a small JSON body.
 			if (response.size() + available > 65536) { ok = false; error = "response too large"; break; }
 			std::vector<char> buffer(available);
 			DWORD read = 0;
-			if (!WinHttpReadData(request_handle, buffer.data(), available, &read)) { ok = false; transport_failure = true; break; }
+			if (!WinHttpReadData(request_handle, buffer.data(), available, &read)) {
+				ok = false;
+				transport_failure = true;
+				request_error = GetLastError();
+				break;
+			}
 			response.append(buffer.data(), read);
 		}
 	} else {
@@ -109,7 +165,11 @@ inline bool https_request_once(const std::wstring& host, INTERNET_PORT port, con
 		ok = false;
 		error = "server returned HTTP " + std::to_string(status_code);
 	}
-	if (!ok && error.empty()) error = "request failed: " + std::to_string(GetLastError());
+	if (!ok && error.empty()) {
+		error = "request failed: " + std::to_string(request_error);
+		if (request_error == ERROR_WINHTTP_SECURE_FAILURE)
+			error += " (" + secure_failure_description(secure_failure_flags) + ")";
+	}
 	WinHttpCloseHandle(request_handle);
 	WinHttpCloseHandle(connection);
 	WinHttpCloseHandle(session);
