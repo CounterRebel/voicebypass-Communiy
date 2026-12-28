@@ -93,6 +93,11 @@ int main() {
 	check(valid_curl_https_host(L"voice.ut4convergence.com") &&
 		!valid_curl_https_host(L"voice.ut4convergence.com\" --insecure"),
 		"curl enrollment fallback accepts only safe DNS host names");
+	std::wstring bundled_curl;
+	check(module_sibling_path(L"curl-openssl.exe", bundled_curl) &&
+		bundled_curl.size() > std::wstring(L"curl-openssl.exe").size() &&
+		bundled_curl.substr(bundled_curl.size() - std::wstring(L"curl-openssl.exe").size()) == L"curl-openssl.exe",
+		"LibreSSL curl fallback resolves beside voice_login independently of the game path");
 	check(!curl_https_post(L"voice.ut4convergence.com", 443, L"/other", "{}", curl_response, error) &&
 		error == "curl enrollment fallback rejected the service URL",
 		"curl enrollment fallback is restricted to the enrollment endpoint");

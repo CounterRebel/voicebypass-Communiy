@@ -37,6 +37,11 @@ In deathmatch, voice and speaking indicators are shared with players in the
 same match. Team modes remain team-scoped. Push-to-talk and player mute still
 apply.
 
+The package includes the official curl for Windows LibreSSL build as a final
+HTTPS enrollment fallback when the local Windows Schannel/LSA stack cannot
+complete TLS. Its license is included as CURL-COPYING.txt. Certificate and
+hostname validation remain enabled.
+
 This is unofficial community software, not affiliated with or endorsed by
 Epic Games, Unreal Tournament, or Vivox. Only install it if you trust the
 software and its operator. Review the installer disclaimer before accepting.

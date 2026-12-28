@@ -663,8 +663,9 @@ bool revert_client_installation(const std::wstring& root, std::wstring& error) {
 	bool cleaned = true;
 	const std::wstring directory = g_user_local_app_data + L"\\UT4VoiceClient";
 	for (const wchar_t* name : {L"voice_login.exe", L"UT4VoiceClient-GUI-Installer.exe", L"Start-UT4Voice.ps1",
-		L"Ensure-Voice-Ini.ps1", L"client-release.json", L"client-release.p7s", L"update-state.json", L"update.log",
-		L"game-root.bin", L"version.dll", L"vivoxsdk_x64.dll", L"username.bin", L"password.bin", L"game-exchange-code.bin"}) {
+		L"curl-openssl.exe", L"CURL-COPYING.txt", L"Ensure-Voice-Ini.ps1", L"client-release.json", L"client-release.p7s",
+		L"update-state.json", L"update.log", L"game-root.bin", L"version.dll", L"vivoxsdk_x64.dll", L"username.bin",
+		L"password.bin", L"game-exchange-code.bin"}) {
 		if (!delete_file_if_present(directory + L"\\" + name)) cleaned = false;
 	}
 	RemoveDirectoryW(directory.c_str());
@@ -734,7 +735,8 @@ bool apply_client_update(const std::wstring& root, const std::wstring& package, 
 		{L"version.dll", directory + L"\\version.dll"},
 		{L"vivoxsdk_x64.dll", directory + L"\\vivoxsdk_x64.dll"},
 		{L"UT4VoiceClient-GUI-Installer.exe", directory + L"\\UT4VoiceClient-Uninstaller.exe"}};
-	for (const auto& name : {L"voice_login.exe", L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s"})
+	for (const auto& name : {L"voice_login.exe", L"Start-UT4Voice.ps1", L"curl-openssl.exe", L"CURL-COPYING.txt",
+		L"client-release.json", L"client-release.p7s"})
 		files.emplace_back(name, directory + L"\\" + name);
 	const std::wstring suffix = L".voice-update-" + std::to_wstring(GetCurrentProcessId());
 	std::vector<bool> existed;
@@ -838,7 +840,7 @@ void install(HWND window) {
 		return;
 	}
 	for (const auto& name : {L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s",
-		L"version.dll", L"vivoxsdk_x64.dll"}) {
+		L"version.dll", L"vivoxsdk_x64.dll", L"curl-openssl.exe", L"CURL-COPYING.txt"}) {
 		if (!copy_file(module_directory() + L"\\" + name, g_install_dir + L"\\" + name)) {
 			show_error(window, L"Could not install the client support files. Installation is incomplete.");
 			return;

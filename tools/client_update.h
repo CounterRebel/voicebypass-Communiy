@@ -15,7 +15,7 @@ namespace client_update {
 constexpr const char* publisher_thumbprint = "75124CE39DA8C5ADCA4D2A9A2BB969F418B1B661";
 inline const std::vector<std::wstring>& payload_files() {
 	static const std::vector<std::wstring> files{L"voice_login.exe", L"version.dll", L"vivoxsdk_x64.dll",
-		L"UT4VoiceClient-GUI-Installer.exe", L"Start-UT4Voice.ps1"};
+		L"UT4VoiceClient-GUI-Installer.exe", L"Start-UT4Voice.ps1", L"curl-openssl.exe", L"CURL-COPYING.txt"};
 	return files;
 }
 inline bool read_file(const std::wstring& path, std::vector<BYTE>& bytes) {

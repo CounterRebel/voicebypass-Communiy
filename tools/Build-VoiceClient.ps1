@@ -14,6 +14,24 @@ $disclaimerDestination = Join-Path $package 'DISCLAIMER.txt'
 if ([IO.Path]::GetFullPath($disclaimerSource) -ne [IO.Path]::GetFullPath($disclaimerDestination)) {
 	Copy-Item -LiteralPath $disclaimerSource -Destination $disclaimerDestination -Force
 }
+$curlVersion = '8.24.0_5'
+$curlArchiveHash = '601C5D07538D7DFE3350F4C73C6ED6A49B21A6CF2C8D072FB609FB1CB8340042'
+$curlTemporary = Join-Path ([IO.Path]::GetTempPath()) ('ut4-curl-' + [guid]::NewGuid().ToString('N'))
+try {
+	$null = New-Item -ItemType Directory -Path $curlTemporary
+	$curlArchive = Join-Path $curlTemporary 'curl.zip'
+	Invoke-WebRequest -UseBasicParsing -Uri "https://curl.se/windows/dl-$curlVersion/curl-$curlVersion-win64-mingw.zip" -OutFile $curlArchive
+	if ((Get-FileHash -LiteralPath $curlArchive -Algorithm SHA256).Hash -ne $curlArchiveHash) {
+		throw 'Official curl fallback package checksum mismatch.'
+	}
+	$curlExpanded = Join-Path $curlTemporary 'expanded'
+	Expand-Archive -LiteralPath $curlArchive -DestinationPath $curlExpanded
+	$curlRoot = Join-Path $curlExpanded "curl-$curlVersion-win64-mingw"
+	Copy-Item -LiteralPath (Join-Path $curlRoot 'bin\curl.exe') -Destination (Join-Path $package 'curl-openssl.exe') -Force
+	Copy-Item -LiteralPath (Join-Path $curlRoot 'COPYING.txt') -Destination (Join-Path $package 'CURL-COPYING.txt') -Force
+} finally {
+	Remove-Item -LiteralPath $curlTemporary -Recurse -Force -ErrorAction SilentlyContinue
+}
 $signer = Get-Item -LiteralPath "Cert:\CurrentUser\My\$SignerThumbprint"
 if (-not $signer.HasPrivateKey) { throw 'The publisher signing key is not available.' }
 if ($SignerThumbprint -ne '75124CE39DA8C5ADCA4D2A9A2BB969F418B1B661') {
@@ -40,7 +58,8 @@ Copy-Item -LiteralPath (Join-Path $package 'UT4VoiceClient-GUI-Installer.exe') -
 Copy-Item -LiteralPath (Join-Path $package 'UT4VoiceClient-GUI-Installer.exe') -Destination (Join-Path $package 'UT4 Community Convergence Installer.exe') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Start-UT4Voice.ps1') -Destination $package -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'VoiceClient-INSTALL.txt') -Destination (Join-Path $package 'INSTALL.txt') -Force
-$files = @('voice_login.exe', 'version.dll', 'vivoxsdk_x64.dll', 'UT4VoiceClient-GUI-Installer.exe', 'Start-UT4Voice.ps1')
+$files = @('voice_login.exe', 'version.dll', 'vivoxsdk_x64.dll', 'UT4VoiceClient-GUI-Installer.exe', 'Start-UT4Voice.ps1',
+	'curl-openssl.exe', 'CURL-COPYING.txt')
 $manifest = [ordered]@{ version = $Version.ToString() }
 foreach ($name in $files) { $manifest[$name] = (Get-FileHash -LiteralPath (Join-Path $package $name) -Algorithm SHA256).Hash }
 $content = [Text.UTF8Encoding]::new($false).GetBytes(($manifest | ConvertTo-Json))
