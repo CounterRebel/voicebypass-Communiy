@@ -191,9 +191,9 @@ function Start-VoiceClient {
 			return
 		}
 		# voice_login.exe launches the game by inheriting this process's environment, so the
-		# standalone client must opt the DLL into the voice hooks explicitly; otherwise an unset
-		# NCP_CONVERGENCE_MODE now leaves version.dll's Present/game-state hooks disabled.
-		$env:NCP_CONVERGENCE_MODE = 'session'
+		# standalone client must explicitly select legacy mode, which uses its saved ticket and
+		# transport key instead of the isolated session file created by the other launcher.
+		$env:NCP_CONVERGENCE_MODE = 'legacy'
 		$null = Start-Process -FilePath $launcher -ArgumentList @('--launch-game-ready', ('"' + $GamePath + '"')) -WindowStyle Hidden
 		$scriptPath = Join-Path $directory 'Start-UT4Voice.ps1'
 		$overlayArguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Overlay' -f $scriptPath

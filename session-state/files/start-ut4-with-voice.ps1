@@ -41,9 +41,9 @@ if ($existing.Count -gt 0) {
 $env:VIVOX_RELAY_KEY = $key
 $env:VIVOX_RELAY_HOST = '127.0.0.1'
 $env:VIVOX_RELAY_PORT = $port.ToString()
-# version.dll only installs its voice hooks when NCP_CONVERGENCE_MODE=session; an unset
+# version.dll installs voice hooks only for an explicit legacy or session mode; an unset
 # value now leaves it disabled, so the standalone relay launch must set it explicitly.
-$env:NCP_CONVERGENCE_MODE = 'session'
+$env:NCP_CONVERGENCE_MODE = 'legacy'
 Write-Host "Starting the local voice relay on port $port..."
 $relay = Start-Process -FilePath $relayExe -ArgumentList @($port.ToString(), '127.0.0.1') -WorkingDirectory (Split-Path -Parent $relayExe) -WindowStyle Minimized -PassThru
 $ready = $false

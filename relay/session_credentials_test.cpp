@@ -36,6 +36,9 @@ int main() {
 	SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", "disabled");
 	check(SessionCredentials::mode() == SessionCredentials::Mode::disabled,
 		"disabled mode is explicit");
+	SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", "legacy");
+	check(SessionCredentials::mode() == SessionCredentials::Mode::legacy,
+		"legacy mode uses standalone saved credentials");
 	SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", "unexpected");
 	check(SessionCredentials::mode() == SessionCredentials::Mode::invalid,
 		"unknown mode fails closed");

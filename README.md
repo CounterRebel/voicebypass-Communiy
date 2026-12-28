@@ -118,9 +118,10 @@ See `relay\README.txt` for the trusted observer-roster deployment model and its 
   log is capped at 1 MiB and is truncated before the next entry would exceed
   that limit.
 - **Voice hook mode**: `version.dll` installs its Present and game-state hooks
-  only when the Community Launcher starts the game with
-  `NCP_CONVERGENCE_MODE=session`. Normal launches and launches with voice
-  disabled use `NCP_CONVERGENCE_MODE=disabled` and leave the proxy inactive.
+  only for an explicit voice launch. The isolated launcher uses
+  `NCP_CONVERGENCE_MODE=session`; the standalone voice client uses
+  `NCP_CONVERGENCE_MODE=legacy`. Unset, disabled, and unknown modes leave the
+  proxy inactive.
 - **Overlay build safety**: the overlay validates the loaded UT4 module's PE
   timestamp and image size before installing hooks. Unknown game builds are
   left untouched rather than using stale native-memory offsets.

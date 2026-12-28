@@ -298,9 +298,9 @@ session_credentials.h implements the launcher's isolated opt-in handoff.
 With NCP_CONVERGENCE_MODE=session it decrypts the exact DPAPI-protected NCPVOICE
 blob named by NCP_CONVERGENCE_SESSION_FILE, validates its format, and supplies
 that launch's ticket and transport key without consulting shared per-user files.
-NCP_CONVERGENCE_MODE=disabled starts no audio bridge; an unknown mode fails
-closed. When the mode variable is absent, legacy launches retain the existing
-credential behavior. persistent_session.h accepts an explicit transport key for
+NCP_CONVERGENCE_MODE=legacy uses the standalone client's saved ticket and
+transport key. NCP_CONVERGENCE_MODE=disabled, an absent mode, or an unknown
+mode starts no audio bridge. persistent_session.h accepts an explicit transport key for
 this isolated path and wipes it on stop.
 
 ticket_store.h caches one encoded ticket (relay/ticket.h) at

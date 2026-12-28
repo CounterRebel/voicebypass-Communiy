@@ -13,6 +13,7 @@ std::string room() { return in_match.load() ? "match" : ""; }
 
 int main() {
 	using namespace voice_relay;
+	SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", "legacy");
 	secure::Key transport{}, signing{};
 	transport.fill(17);
 	signing.fill(39);
@@ -85,6 +86,7 @@ int main() {
 	ok = ok && pump(200);
 	check(ok && server.connection_count() == 0, "stopping the bridge releases the relay connection");
 	server.close();
+	SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", nullptr);
 	if (!TicketStore::clear() || !TicketStore::clear(secure::enrolled_key_path())) {
 		std::fprintf(stderr, "could not remove test credentials\n"); ++failures;
 	}

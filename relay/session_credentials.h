@@ -40,6 +40,7 @@ public:
 		if (length >= sizeof(value)) return Mode::invalid;
 		const std::string text(value, length);
 		if (text == "disabled") return Mode::disabled;
+		if (text == "legacy") return Mode::legacy;
 		if (text == "session") return Mode::session;
 		return Mode::invalid;
 	}

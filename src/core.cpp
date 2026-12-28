@@ -10,7 +10,8 @@ static constexpr __int64 kMaxLogBytes = 1024 * 1024;
 bool VbVoiceEnabled(void) {
     wchar_t value[16]{};
     const DWORD length = GetEnvironmentVariableW(L"NCP_CONVERGENCE_MODE", value, _countof(value));
-    return length > 0 && length < _countof(value) && _wcsicmp(value, L"session") == 0;
+    return length > 0 && length < _countof(value) && (
+        _wcsicmp(value, L"legacy") == 0 || _wcsicmp(value, L"session") == 0);
 }
 
 static FILE* g_log = nullptr;
