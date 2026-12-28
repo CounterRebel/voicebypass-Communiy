@@ -74,17 +74,26 @@ inline std::string secure_failure_description(DWORD flags) {
 // response, so https_request() knows which failures are worth retrying.
 inline bool https_request_once(const std::wstring& host, INTERNET_PORT port, const std::wstring& method,
 	const std::wstring& path, const std::string& extra_headers, const std::string& content_type,
-	const std::string& body, std::string& response, std::string& error, bool& transport_failure) {
+	const std::string& body, std::string& response, std::string& error, bool& transport_failure,
+	bool& secure_channel_failure, bool force_tls12 = true) {
 	transport_failure = false;
+	secure_channel_failure = false;
 	HINTERNET session = WinHttpOpen(L"UT4VoiceRelay/1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
 		WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
 	if (!session) { error = "WinHttpOpen failed: " + std::to_string(GetLastError()); transport_failure = true; return false; }
-	DWORD secure_protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
-	if (!WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &secure_protocols, sizeof(secure_protocols))) {
-		error = "Could not enable TLS 1.2: " + std::to_string(GetLastError());
-		transport_failure = true;
-		WinHttpCloseHandle(session);
-		return false;
+	// Normally we pin to TLS 1.2 so modern negotiation always wins, but on a
+	// Schannel stack where explicitly overriding the protocol list itself is
+	// what's rejected (e.g. restrictive local TLS policy), https_request()
+	// retries with force_tls12=false so WinHTTP falls back to whatever the
+	// OS already negotiates by default instead of hard failing every time.
+	if (force_tls12) {
+		DWORD secure_protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+		if (!WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &secure_protocols, sizeof(secure_protocols))) {
+			error = "Could not enable TLS 1.2: " + std::to_string(GetLastError());
+			transport_failure = true;
+			WinHttpCloseHandle(session);
+			return false;
+		}
 	}
 	// DNS should fail quickly, but a slow TCP or TLS handshake gets enough time
 	// to complete without hanging account setup indefinitely.
@@ -165,6 +174,7 @@ inline bool https_request_once(const std::wstring& host, INTERNET_PORT port, con
 		ok = false;
 		error = "server returned HTTP " + std::to_string(status_code);
 	}
+	if (!ok && request_error == ERROR_WINHTTP_SECURE_FAILURE) secure_channel_failure = true;
 	if (!ok && error.empty()) {
 		error = "request failed: " + std::to_string(request_error);
 		if (request_error == ERROR_WINHTTP_SECURE_FAILURE)
@@ -186,11 +196,18 @@ inline bool https_request(const std::wstring& host, INTERNET_PORT port, const st
 	const std::string& body, std::string& response, std::string& error) {
 	const int max_attempts = 3;
 	const DWORD retry_delays_ms[max_attempts - 1] = { 500, 1500 };
+	bool every_prior_attempt_was_secure_failure = true;
 	for (int attempt = 0; attempt < max_attempts; ++attempt) {
 		bool transport_failure = false;
+		bool secure_channel_failure = false;
 		std::string attempt_error;
+		// Only stop forcing TLS 1.2 on the very last attempt, and only once every
+		// earlier attempt failed specifically with a secure-channel error -- this
+		// is a last-resort fallback, not the default behavior.
+		bool force_tls12 = !(attempt == max_attempts - 1 && every_prior_attempt_was_secure_failure);
 		bool ok = https_request_once(host, port, method, path, extra_headers, content_type, body, response,
-			attempt_error, transport_failure);
+			attempt_error, transport_failure, secure_channel_failure, force_tls12);
+		every_prior_attempt_was_secure_failure = every_prior_attempt_was_secure_failure && secure_channel_failure;
 		if (ok || !transport_failure || attempt == max_attempts - 1) {
 			error = attempt_error;
 			return ok;
