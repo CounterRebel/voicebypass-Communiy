@@ -74,6 +74,7 @@ public:
 		if (channel.empty() || host.empty() || port == 0) return;
 		channel_ = channel;
 		tracking_room_ = false;
+		room_active_.store(false);
 		audio_enabled_.store(true);
 		host_ = host;
 		port_ = port;
@@ -92,9 +93,7 @@ public:
 		}
 		channel_.clear();
 		tracking_room_ = true;
-		// Outside a tracked match the standalone client keeps capture open. Once
-		// a room appears, the Voice Chat checkbox and PTT request become the gate.
-		force_open_mic_.store(true);
+		room_active_.store(false);
 		audio_enabled_.store(false);
 		host_ = host;
 		port_ = port;
@@ -132,9 +131,7 @@ public:
 	void set_muted(bool muted) { muted_.store(muted); }
 	void set_voice_chat_enabled(bool enabled) { voice_chat_enabled_.store(enabled); }
 	bool voice_chat_enabled() const { return voice_chat_enabled_.load(); }
-	bool muted() const { return !force_open_mic_.load() && (!voice_chat_enabled() || muted_.load()); }
-	void set_force_open_mic(bool enabled) { force_open_mic_.store(enabled); }
-	bool force_open_mic() const { return force_open_mic_.load(); }
+	bool muted() const { return !room_active_.load() || !voice_chat_enabled() || muted_.load(); }
 
 	// UT4's own "mute this player" UI (right-click a name in the scoreboard)
 	// issues vx_req_session_set_participant_mute_for_me_create (subtype 27)
@@ -258,13 +255,15 @@ private:
 				nextTicketReload = now + 5000;
 			}
 			const std::string desired = audio_enabled_.load() ? (tracking_room_ ? room_hook() : channel_) : std::string();
-			if (tracking_room_) force_open_mic_.store(desired.empty());
+			if (desired.empty()) room_active_.store(false);
 			if (!relay.set_room(desired, error)) {
+				room_active_.store(false);
 				if (log_hook) log_hook(("relay: invalid match room: " + error).c_str());
 				Sleep(100);
 				continue;
 			}
 			if (!relay.tick(now, 20, events, error) && log_hook) log_hook(("relay: " + error).c_str());
+			room_active_.store(!desired.empty() && relay.in_desired_room());
 			for (const auto& event : events) {
 				if (event.kind == voice_relay::SessionEvent::Kind::reply && event.command == voice_relay::protocol::auth_ticket && log_hook)
 					log_hook("relay: server does not support account authentication; presence unavailable");
@@ -553,9 +552,9 @@ private:
 	std::atomic<bool> started_{false};
 	std::atomic<bool> relay_connected_{false};
 	std::atomic<bool> audio_enabled_{false};
+	std::atomic<bool> room_active_{false};
 	std::atomic<bool> voice_chat_enabled_{true};
 	std::atomic<bool> muted_{false};
-	std::atomic<bool> force_open_mic_{false};
 	mutable std::mutex participant_mutex_;
 	std::vector<std::string> muted_participants_;
 

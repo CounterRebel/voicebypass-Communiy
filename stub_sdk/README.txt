@@ -322,13 +322,11 @@ The first implementation is an isolated ABI surface test:
   request +0x38 (a 32-bit normalized bool) is read directly in issue() and
   forwarded to AudioBridge::set_muted(), which gates whether captured audio
   is encoded/sent (capture still drains so WASAPI/the accumulator never
-  falls behind). The bridge now defaults to unmuted because live tracing found
-  that UT4 can run an entire session without issuing subtype 61 at all. A
-  muted default therefore left the player permanently voiceless with no event
-  available to reopen the microphone.  Outside a tracked match, the bridge keeps capture force-open because UT4 can
-  complete a session without issuing subtype 61. Entering a non-empty tracked
-  room disables that override; the Voice Chat checkbox and PTT/mute state then
-  control capture in-game.
+  falls behind). The cached PTT state defaults to unmuted because live tracing
+  found that UT4 can run an entire session without issuing subtype 61 at all.
+  The room-membership gate still keeps the effective microphone muted until the
+  client joins a live game-server voice room, and mutes it again after leaving.
+  While connected, subtype-61 requests immediately control the cached PTT state.
 
   The Voice Chat checkbox remains the global in-game control. Clearing it gates
   capture and all incoming playback; checking it again restores audio without a
@@ -340,14 +338,14 @@ The first implementation is an isolated ABI surface test:
   native subtype-2 session-end request when the box is cleared. Without that
   explicit restart, the first off/on cycle left the pump stopped until the game
   restarted. This makes the checkbox a global send-and-receive privacy control
-  rather than allowing the open microphone default to bypass the user's choice.
+  while the client is connected to a game-server voice room.
 
   The subtype-61 field offset and the fact its response is fully ignored by the
   plugin were confirmed by direct disassembly of the installed plugin's own
   mute-setter function (plugin RVA 0x1B420, which constructs the request via
   vx_req_connector_mute_local_mic_create and writes the bool at +0x38 before
-  vx_issue_request). Regression tests cover the open default, checkbox mute,
-  checkbox re-enable state and persistent-ticket standalone launch behavior.
+  vx_issue_request). Regression tests cover pre-server mute, in-room checkbox
+  and PTT gating, server-exit mute and persistent-ticket standalone launch behavior.
 - Device enumeration subtypes 87/88 deliberately always fail, even under the
   opt-in synthetic-success build, and this is a verified safety requirement, not
   just unfinished work: vivox-abi-findings.txt states both render/capture device
