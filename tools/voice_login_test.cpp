@@ -97,6 +97,12 @@ int main() {
 		error == "curl enrollment fallback rejected the service URL",
 		"curl enrollment fallback is restricted to the enrollment endpoint");
 	error.clear();
+	bool wininet_transport_failure = false;
+	check(!wininet_https_post(L"voice.ut4convergence.com", 443, L"/other", "{}", curl_response, error,
+		wininet_transport_failure) && wininet_transport_failure &&
+		error == "WinINet enrollment fallback rejected the service URL",
+		"WinINet enrollment fallback is restricted to the enrollment endpoint");
+	error.clear();
 	check(parse_curl_https_response("{\"ticket\":\"ok\"}\n200", curl_response, error) &&
 		curl_response == "{\"ticket\":\"ok\"}", "curl enrollment fallback separates a successful HTTP status");
 	error.clear();

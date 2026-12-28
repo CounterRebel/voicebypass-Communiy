@@ -47,6 +47,7 @@
 #include "../stub_sdk/connection_config.h"
 #include <windows.h>
 #include <winhttp.h>
+#include <wininet.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -55,6 +56,7 @@
 #include <vector>
 
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "wininet.lib")
 
 namespace {
 
@@ -785,6 +787,91 @@ bool parse_curl_https_response(const std::string& output, std::string& response,
 	return true;
 }
 
+bool wininet_https_post(const std::wstring& host, unsigned short port, const std::wstring& path,
+	const std::string& body, std::string& response, std::string& error, bool& transport_failure) {
+	transport_failure = true;
+	if (!valid_curl_https_host(host) || path != L"/enroll") {
+		error = "WinINet enrollment fallback rejected the service URL";
+		return false;
+	}
+	HINTERNET session = InternetOpenW(L"UT4VoiceRelay/1", INTERNET_OPEN_TYPE_PRECONFIG,
+		nullptr, nullptr, 0);
+	if (!session) {
+		error = "WinINet InternetOpen failed: " + std::to_string(GetLastError());
+		return false;
+	}
+	DWORD timeout = 30000;
+	InternetSetOptionW(session, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
+	InternetSetOptionW(session, INTERNET_OPTION_SEND_TIMEOUT, &timeout, sizeof(timeout));
+	InternetSetOptionW(session, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
+	HINTERNET connection = InternetConnectW(session, host.c_str(), port, nullptr, nullptr,
+		INTERNET_SERVICE_HTTP, 0, 0);
+	if (!connection) {
+		error = "WinINet InternetConnect failed: " + std::to_string(GetLastError());
+		InternetCloseHandle(session);
+		return false;
+	}
+	const wchar_t* accept_types[] = {L"application/json", nullptr};
+	HINTERNET request = HttpOpenRequestW(connection, L"POST", path.c_str(), nullptr, nullptr, accept_types,
+		INTERNET_FLAG_SECURE | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI, 0);
+	if (!request) {
+		error = "WinINet HttpOpenRequest failed: " + std::to_string(GetLastError());
+		InternetCloseHandle(connection);
+		InternetCloseHandle(session);
+		return false;
+	}
+	const wchar_t headers[] = L"Content-Type: application/json\r\n";
+	bool ok = HttpSendRequestW(request, headers, static_cast<DWORD>(std::size(headers) - 1),
+		body.empty() ? nullptr : const_cast<char*>(body.data()), static_cast<DWORD>(body.size())) != FALSE;
+	if (!ok) {
+		error = "WinINet enrollment request failed: " + std::to_string(GetLastError());
+		InternetCloseHandle(request);
+		InternetCloseHandle(connection);
+		InternetCloseHandle(session);
+		return false;
+	}
+	transport_failure = false;
+	DWORD status_code = 0;
+	DWORD status_size = sizeof(status_code);
+	if (!HttpQueryInfoW(request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status_code,
+		&status_size, nullptr)) {
+		error = "WinINet could not read the HTTP status: " + std::to_string(GetLastError());
+		InternetCloseHandle(request);
+		InternetCloseHandle(connection);
+		InternetCloseHandle(session);
+		return false;
+	}
+	response.clear();
+	char buffer[4096];
+	for (;;) {
+		DWORD read = 0;
+		if (!InternetReadFile(request, buffer, sizeof(buffer), &read)) {
+			error = "WinINet could not read the response: " + std::to_string(GetLastError());
+			InternetCloseHandle(request);
+			InternetCloseHandle(connection);
+			InternetCloseHandle(session);
+			return false;
+		}
+		if (read == 0) break;
+		if (response.size() + read > 65536) {
+			error = "WinINet enrollment response too large";
+			InternetCloseHandle(request);
+			InternetCloseHandle(connection);
+			InternetCloseHandle(session);
+			return false;
+		}
+		response.append(buffer, read);
+	}
+	InternetCloseHandle(request);
+	InternetCloseHandle(connection);
+	InternetCloseHandle(session);
+	if (status_code != 200) {
+		error = "server returned HTTP " + std::to_string(status_code);
+		return false;
+	}
+	return true;
+}
+
 bool curl_https_post(const std::wstring& host, unsigned short port, const std::wstring& path,
 	const std::string& body, std::string& response, std::string& error) {
 	if (!valid_curl_https_host(host) || path != L"/enroll") {
@@ -896,11 +983,22 @@ bool enroll_ticket(const std::wstring& ticket_host, unsigned short ticket_port, 
 		request_body, response, error);
 	if (!requested && error.find("request failed: 12175") != std::string::npos) {
 		const std::string winhttp_error = error;
-		std::string curl_error;
+		std::string wininet_error;
+		bool wininet_transport_failure = false;
 		response.clear();
-		requested = curl_https_post(ticket_host, ticket_port, L"/enroll", request_body, response, curl_error);
-		if (requested) error.clear();
-		else error = winhttp_error + "; " + curl_error;
+		requested = wininet_https_post(ticket_host, ticket_port, L"/enroll", request_body, response,
+			wininet_error, wininet_transport_failure);
+		if (requested) {
+			error.clear();
+		} else if (wininet_transport_failure) {
+			std::string curl_error;
+			response.clear();
+			requested = curl_https_post(ticket_host, ticket_port, L"/enroll", request_body, response, curl_error);
+			if (requested) error.clear();
+			else error = winhttp_error + "; " + wininet_error + "; " + curl_error;
+		} else {
+			error = wininet_error;
+		}
 	}
 	if (!request_body.empty()) SecureZeroMemory(request_body.data(), request_body.size());
 	if (!requested) {
