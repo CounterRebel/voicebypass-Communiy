@@ -29,9 +29,10 @@
 // Run with:
 //   voice_login.exe
 //
-// VIVOX_TICKET_HOST must be set explicitly for this legacy standalone helper.
-// The community launcher instead receives the HTTPS service URL from its signed
-// manifest entry and does not use this helper's environment configuration.
+// The ticket service defaults to the owned HTTPS endpoint. A legacy
+// VIVOX_TICKET_HOST override is accepted only for that exact hostname; known
+// sslip.io/IP overrides are repaired to the owned hostname before enrollment.
+// VIVOX_RELAY_HOST and VIVOX_RELAY_PORT remain separate voice transport settings.
 //
 // winsock2.h must come before anything that pulls in windows.h (winhttp
 // headers), same reason as ticket_service/main.cpp.
@@ -76,6 +77,28 @@ unsigned short env_port_or(const char* name, unsigned short fallback) {
 	unsigned long value = std::strtoul(text.c_str(), &end, 10);
 	if (end == text.c_str() || *end != '\0' || value == 0 || value > 65535) return fallback;
 	return static_cast<unsigned short>(value);
+}
+
+constexpr char ticket_service_host[] = "voice.ut4convergence.com";
+
+bool resolve_ticket_service(std::wstring& host, unsigned short& port, std::string& error) {
+	const std::string configured = env_or("VIVOX_TICKET_HOST", ticket_service_host);
+	const bool stale_override = configured.find("sslip.io") != std::string::npos ||
+		std::all_of(configured.begin(), configured.end(), [](unsigned char c) {
+			return (c >= '0' && c <= '9') || c == '.';
+		});
+	if (_stricmp(configured.c_str(), ticket_service_host) != 0 && !stale_override) {
+		error = "VIVOX_TICKET_HOST must be voice.ut4convergence.com";
+		return false;
+	}
+	if (stale_override) SetEnvironmentVariableA("VIVOX_TICKET_HOST", ticket_service_host);
+	host = widen(ticket_service_host);
+	port = env_port_or("VIVOX_TICKET_PORT", 443);
+	if (port != 443) {
+		error = "VIVOX_TICKET_PORT must be 443 for voice.ut4convergence.com";
+		return false;
+	}
+	return true;
 }
 
 bool parse_account_id(const std::wstring& text, voice_relay::AccountId& account) {
@@ -1050,13 +1073,9 @@ bool enroll_ticket(const std::wstring& ticket_host, unsigned short ticket_port, 
 }
 
 bool renew_voice_ticket(const std::wstring& master_host, const std::string& access_token, std::string& error) {
-	const std::string ticket_host_text = env_or("VIVOX_TICKET_HOST", std::string());
-	if (ticket_host_text.empty()) {
-		error = "VIVOX_TICKET_HOST is required for standalone voice enrollment";
-		return false;
-	}
-	const std::wstring ticket_host = widen(ticket_host_text);
-	const unsigned short ticket_port = env_port_or("VIVOX_TICKET_PORT", 443);
+	std::wstring ticket_host;
+	unsigned short ticket_port = 0;
+	if (!resolve_ticket_service(ticket_host, ticket_port, error)) return false;
 	std::string enroll_code;
 	if (!mint_exchange_code(master_host, access_token, enroll_code, error)) {
 		error = "could not obtain the voice enrollment code: " + error;

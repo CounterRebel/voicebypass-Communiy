@@ -41,7 +41,9 @@ The package includes the official curl for Windows LibreSSL build as a final
 HTTPS enrollment fallback when the local Windows Schannel/LSA stack cannot
 complete TLS. The fallback uses TLS 1.2 and HTTP/1.1 for compatibility with
 older service TLS endpoints. Its license is included as CURL-COPYING.txt.
-Certificate and hostname validation remain enabled.
+Certificate and hostname validation remain enabled. The ticket service uses
+voice.ut4convergence.com by default and repairs known stale sslip.io/IP overrides.
+Relay host and port settings remain independent from ticket enrollment.
 
 This is unofficial community software, not affiliated with or endorsed by
 Epic Games, Unreal Tournament, or Vivox. Only install it if you trust the

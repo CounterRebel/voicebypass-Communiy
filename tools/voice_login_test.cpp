@@ -151,10 +151,17 @@ int main() {
 	enrollment_response = "{\"ticket\":\"" + std::string(voice_relay::Ticket::encoded_size * 2, '1') +
 		"\",\"relay_key\":\"" + std::string(64, '2') + "\"}";
 	reset();
+	std::wstring resolved_ticket_host;
+	unsigned short resolved_ticket_port = 0;
 	check(_putenv_s("VIVOX_TICKET_HOST", "") == 0 &&
-		!renew_voice_ticket(L"test.invalid", "test-access-token", error) &&
-		error == "VIVOX_TICKET_HOST is required for standalone voice enrollment" && calls.empty(),
-		"standalone enrollment has no compiled ticket-service fallback");
+		resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		resolved_ticket_host == L"voice.ut4convergence.com" && resolved_ticket_port == 443 && error.empty(),
+		"missing ticket-service host uses the owned HTTPS endpoint");
+	check(_putenv_s("VIVOX_TICKET_HOST", "45-66-136-15.sslip.io") == 0 &&
+		resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		resolved_ticket_host == L"voice.ut4convergence.com" && resolved_ticket_port == 443 &&
+		env_or("VIVOX_TICKET_HOST", "") == "voice.ut4convergence.com",
+		"stale sslip ticket-service host is repaired before enrollment");
 	check(_putenv_s("VIVOX_TICKET_HOST", "voice.ut4convergence.com") == 0,
 		"owned ticket-service host is configured for legacy helper tests");
 	error.clear();
