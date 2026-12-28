@@ -33,9 +33,15 @@ VIVOX_RELAY_HOST and VIVOX_RELAY_PORT settings if present. It does not write
 persistent environment variables. Invalid configuration must be corrected
 before voice can connect.
 
+The in-game Voice Chat checkbox is the global voice control. Unchecking it
+mutes your microphone and all other players; checking it again restores both
+without restarting the game. Push-to-talk and explicit microphone mute still
+apply while Voice Chat is enabled. The client starts ready to transmit because
+UT4 does not always send an initial microphone-state event, but that default
+never overrides the Voice Chat checkbox.
+
 In deathmatch, voice and speaking indicators are shared with players in the
-same match. Team modes remain team-scoped. Push-to-talk and player mute still
-apply.
+same match. Team modes remain team-scoped. Per-player mute still applies.
 
 This is unofficial community software, not affiliated with or endorsed by
 Epic Games, Unreal Tournament, or Vivox. Only install it if you trust the

@@ -50,6 +50,10 @@ int main(int argc, char** argv) {
     SetEnvironmentVariableW(L"NCP_CONVERGENCE_MODE", L"unknown");
     check(LaunchCredentials().mode == LaunchCredentials::Mode::invalid, "unknown mode rejected");
     SetEnvironmentVariableW(L"NCP_CONVERGENCE_MODE", L"session");
+    SetEnvironmentVariableW(L"NCP_CONVERGENCE_SESSION_FILE", nullptr);
+    check(LaunchCredentials().mode == LaunchCredentials::Mode::legacy,
+        "standalone session mode without a session file preserves the persistent ticket");
+    SetEnvironmentVariableW(L"NCP_CONVERGENCE_SESSION_FILE", L"relative.bin");
     check(LaunchCredentials().mode == LaunchCredentials::Mode::invalid, "relative path rejected");
     SetEnvironmentVariableW(L"NCP_CONVERGENCE_SESSION_FILE", path.c_str());
     check(LaunchCredentials().mode == LaunchCredentials::Mode::invalid, "missing file rejected");

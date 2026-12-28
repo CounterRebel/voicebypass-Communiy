@@ -53,7 +53,11 @@ private:
         }
         if (!haveMode && !havePath) { mode = Mode::legacy; return; }
         if (haveMode && selected == L"disabled") { mode = Mode::disabled; return; }
-        if (!haveMode || selected != L"session" || !havePath || path.empty()) {
+        // The standalone client selects session mode to enable version.dll's
+        // hooks but has no per-launch credential file. Preserve its persistent
+        // account ticket while still failing closed for malformed supplied files.
+        if (haveMode && selected == L"session" && !havePath) { mode = Mode::legacy; return; }
+        if (!haveMode || selected != L"session" || path.empty()) {
             error = "invalid credential mode or missing session file"; return;
         }
         const bool drive = path.size() >= 3 && ((path[0] >= L'A' && path[0] <= L'Z') ||
