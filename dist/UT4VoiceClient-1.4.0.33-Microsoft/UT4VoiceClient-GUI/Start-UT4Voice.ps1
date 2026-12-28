@@ -190,6 +190,10 @@ function Start-VoiceClient {
 			$null = Start-Process -FilePath $launcher
 			return
 		}
+		# voice_login.exe launches the game by inheriting this process's environment, so the
+		# standalone client must opt the DLL into the voice hooks explicitly; otherwise an unset
+		# NCP_CONVERGENCE_MODE now leaves version.dll's Present/game-state hooks disabled.
+		$env:NCP_CONVERGENCE_MODE = 'session'
 		$null = Start-Process -FilePath $launcher -ArgumentList @('--launch-game-ready', ('"' + $GamePath + '"')) -WindowStyle Hidden
 		$scriptPath = Join-Path $directory 'Start-UT4Voice.ps1'
 		$overlayArguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Overlay' -f $scriptPath
