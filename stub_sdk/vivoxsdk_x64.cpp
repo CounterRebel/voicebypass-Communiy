@@ -1050,7 +1050,13 @@ void destroyMessage(void* message) {
 }
 
 bool queueSyntheticContinuationEvents(std::uint64_t generation, void* request, std::uint32_t subtype) {
-	if (!STUB_SYNTHETIC_SUCCESS_RESPONSES || (subtype != 6 && subtype != 8)) return true;
+#if !STUB_SYNTHETIC_SUCCESS_RESPONSES
+	(void)generation;
+	(void)request;
+	(void)subtype;
+	return true;
+#else
+	if (subtype != 6 && subtype != 8) return true;
 	const char* groupName = nullptr;
 	const char* sessionName = nullptr;
 	if (subtype == 6) {
@@ -1101,6 +1107,7 @@ bool queueSyntheticContinuationEvents(std::uint64_t generation, void* request, s
 		return true;
 	};
 	return queueEvent(20, 0, 0, false) && queueEvent(21, 0, 0, false) && queueEvent(26, 0, 0, true);
+#endif
 }
 
 // Synthesizes the one real (non-test-only) continuation this project has so
@@ -1581,7 +1588,9 @@ int issue(void* request, int* count) {
 		// before being trusted to the same standard as the flags above.
 		write32(response, 0x1C, 0);
 		write32(response, 0x20, 0);
-	} else if (STUB_SYNTHETIC_SUCCESS_RESPONSES && (subtype == 1 || subtype == 6 || subtype == 8 || subtype == 131)) {
+	}
+#if STUB_SYNTHETIC_SUCCESS_RESPONSES
+	else if (subtype == 1 || subtype == 6 || subtype == 8 || subtype == 131) {
 		write32(response, 0x1C, 0);
 		write32(response, 0x20, 0);
 		writePointer(response, 0x30, request);
@@ -1608,7 +1617,9 @@ int issue(void* request, int* count) {
 			}
 			writePointer(response, 0x40, copy);
 		}
-	} else {
+	}
+#endif
+	else {
 		write32(response, 0x1C, 1);
 		write32(response, 0x20, kRequestNotImplemented);
 	}

@@ -349,14 +349,18 @@ int main(int argc, char** argv) {
 				}
 			} else if (STUB_CONNECTOR_CREATE_SUCCESS && STUB_LOGIN_SUCCESS && STUB_GROUP_CREATE_SUCCESS && STUB_SESSION_ADD_SUCCESS && STUB_TRANSMIT_ALL_SUCCESS && subtypes[i] == 14) {
 				one = one && status == 0 && errorCode == 0;
-			} else if (STUB_SYNTHETIC_SUCCESS_RESPONSES && (subtypes[i] == 1 || subtypes[i] == 6 || subtypes[i] == 8 || subtypes[i] == 131)) {
+			}
+#if STUB_SYNTHETIC_SUCCESS_RESPONSES
+			else if (subtypes[i] == 1 || subtypes[i] == 6 || subtypes[i] == 8 || subtypes[i] == 131) {
 				one = one && status == 0 && errorCode == 0;
 				if (subtypes[i] == 6 || subtypes[i] == 8) {
 					std::uint32_t echo = 0;
 					std::memcpy(&echo, static_cast<unsigned char*>(matrixResponse) + 0x40, sizeof(echo));
 					one = one && echo != 0;
 				}
-			} else {
+			}
+#endif
+			else {
 				one = one && status == 1 && errorCode == 0x7FFF0002 &&
 					std::strcmp(error(errorCode), "Request is not implemented in the isolated stub") == 0;
 			}
