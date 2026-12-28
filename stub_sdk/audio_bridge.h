@@ -128,6 +128,11 @@ public:
 	// the plugin only issues a subtype-61 request when the requested mute
 	// state differs from its last-sent one, so this flag should not be
 	// clobbered by a session transition it never asked to be told about).
+	//
+	// The bridge starts muted and opens only after either the native plugin's
+	// mic-mute setter hook or a subtype-61 request reports an explicit unmute.
+	// The setter hook runs before UT4's cached-state check, so it still publishes
+	// the requested state when UT4 suppresses a duplicate subtype-61 request.
 	void set_muted(bool muted) { muted_.store(muted); }
 	void set_voice_chat_enabled(bool enabled) { voice_chat_enabled_.store(enabled); }
 	bool voice_chat_enabled() const { return voice_chat_enabled_.load(); }
@@ -554,7 +559,7 @@ private:
 	std::atomic<bool> audio_enabled_{false};
 	std::atomic<bool> room_active_{false};
 	std::atomic<bool> voice_chat_enabled_{true};
-	std::atomic<bool> muted_{false};
+	std::atomic<bool> muted_{true};
 	mutable std::mutex participant_mutex_;
 	std::vector<std::string> muted_participants_;
 

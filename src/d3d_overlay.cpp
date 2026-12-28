@@ -17,13 +17,16 @@
 #include "overlay_ps.h"
 #include <d3d11.h>
 #include <dxgi.h>
+#include <wincrypt.h>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 #include <cwchar>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "advapi32.lib")
 
 extern "C" {
 #include <MinHook.h>
@@ -46,17 +49,57 @@ struct UnrealFStringArray {
 using GameMutePlayerFn = void(__fastcall*)(void*, const UnrealFString&);
 using UpdateVoiceMuteListFn = void(__fastcall*)(void*);
 using GameMuteListOffsetFn = unsigned int(*)();
+using SetLocalMicMutedFn = void(__fastcall*)(void*, bool);
 PresentFn g_origPresent = nullptr;
 NotifyTeamChangedFn g_origNotifyTeamChanged = nullptr;
 GameMutePlayerFn g_origGameMutePlayer = nullptr;
 UpdateVoiceMuteListFn g_origUpdateVoiceMuteList = nullptr;
 GameMuteListOffsetFn g_gameMuteListOffset = nullptr;
+SetLocalMicMutedFn g_origSetLocalMicMuted = nullptr;
 voicebypass::LocalTeamState g_localTeamState;
 
 constexpr std::size_t kPlayerStateOwnerOffset = 0x98;
 constexpr std::size_t kPlayerControllerPlayerOffset = 0x3F0;
 constexpr std::size_t kPlayerStateTeamOffset = 0x440;
 constexpr std::size_t kTeamInfoIndexOffset = 0x390;
+constexpr std::uintptr_t kSetLocalMicMutedRva = 0x1B420;
+constexpr BYTE kSupportedVivoxPluginSha256[32] = {
+	0x21,0x0C,0x1B,0x13,0x0E,0x78,0xAF,0x0F,0xC4,0xB0,0xF5,0x9E,0x31,0x08,0xD0,0x20,
+	0x4F,0xF4,0x7C,0x08,0xDE,0xB2,0x44,0x1B,0xFC,0x98,0x1B,0x17,0x2C,0x7C,0x21,0x58
+};
+
+// Refuses the hook when the shipped Vivox plugin does not match the exact
+// build this RVA (0x1B420) was reverse-engineered against.
+bool IsSupportedVivoxPlugin(HMODULE plugin) {
+	if (!plugin) return false;
+	wchar_t path[MAX_PATH]{};
+	if (!GetModuleFileNameW(plugin, path, static_cast<DWORD>(std::size(path)))) return false;
+	HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) return false;
+	HCRYPTPROV provider = 0;
+	HCRYPTHASH hash = 0;
+	bool matches = false;
+	if (CryptAcquireContextW(&provider, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) &&
+		CryptCreateHash(provider, CALG_SHA_256, 0, 0, &hash)) {
+		BYTE buffer[64 * 1024];
+		bool ok = true;
+		for (;;) {
+			DWORD read = 0;
+			if (!ReadFile(file, buffer, sizeof(buffer), &read, nullptr)) { ok = false; break; }
+			if (read == 0) break;
+			if (!CryptHashData(hash, buffer, read, 0)) { ok = false; break; }
+		}
+		BYTE digest[32]{};
+		DWORD digestSize = sizeof(digest);
+		if (ok && CryptGetHashParam(hash, HP_HASHVAL, digest, &digestSize, 0) && digestSize == sizeof(digest))
+			matches = std::memcmp(digest, kSupportedVivoxPluginSha256, sizeof(digest)) == 0;
+	}
+	if (hash) CryptDestroyHash(hash);
+	if (provider) CryptReleaseContext(provider, 0);
+	CloseHandle(file);
+	return matches;
+}
 
 HANDLE g_micMapping = nullptr;
 vb_mic_overlay::MicState* g_micState = nullptr;
@@ -67,13 +110,22 @@ bool EnsureMicMapping() {
 		g_micMapping = vb_mic_overlay::OpenMicStateMapping(&g_micState);
 		if (g_micMapping && g_micState) {
 			// The named mapping can outlive a previous UT4 process. Do not let
-			// that process's team assignment be reused before this process has
-			// observed its own local PlayerState.
+			// that process's team or microphone state be reused in this process.
 			InterlockedExchange(&g_micState->localTeamColor, vb_mic_overlay::color_unknown);
 			InterlockedExchange64(&g_micState->localTeamUpdatedTick, 0);
+			InterlockedExchange(&g_micState->localMicMuted, 1);
+			InterlockedExchange(&g_micState->localMicMuteKnown, 0);
 		}
 	}
 	return g_micMapping && g_micState;
+}
+
+void PublishLocalMicMuted(bool muted) {
+	if (!EnsureMicMapping()) return;
+	InterlockedExchange(&g_micState->localMicMuted, muted ? 1 : 0);
+	MemoryBarrier();
+	InterlockedExchange(&g_micState->localMicMuteKnown, 1);
+	VB_LOG("[overlay] native local-mic mute requested=%d", muted ? 1 : 0);
 }
 
 void PublishLocalTeam(LONG color) {
@@ -201,12 +253,41 @@ void __fastcall UpdateVoiceMuteListDetour(void* localPlayer) {
 	VB_LOG("[overlay] UpdateVoiceMuteList applied");
 }
 
+void __fastcall SetLocalMicMutedDetour(void* connector, bool muted) {
+	// Publish before the original function compares against its cached byte at
+	// connector+0x45E and possibly suppresses the subtype-61 request.
+	PublishLocalMicMuted(muted);
+	g_origSetLocalMicMuted(connector, muted);
+}
+
 DWORD WINAPI InstallGameStateHooksThread(LPVOID) {
 	bool teamHookInstalled = false;
 	bool muteHookInstalled = false;
 	bool muteListHookInstalled = false;
-	for (int attempt = 0; attempt < 600 && (!teamHookInstalled || !muteHookInstalled || !muteListHookInstalled); ++attempt) {
+	bool micMuteHookDecided = false;
+	bool micMuteHookInstalled = false;
+	for (int attempt = 0; attempt < 600 &&
+		(!teamHookInstalled || !muteHookInstalled || !muteListHookInstalled || !micMuteHookDecided); ++attempt) {
 		HMODULE game = GetModuleHandleW(L"UE4-UnrealTournament-Win64-Shipping.dll");
+		if (!micMuteHookDecided) {
+			HMODULE plugin = GetModuleHandleW(L"UE4-Vivox-Win64-Shipping.dll");
+			if (plugin) {
+				micMuteHookDecided = true;
+				if (!IsSupportedVivoxPlugin(plugin)) {
+					VB_LOG("[overlay] unsupported Vivox plugin hash; native mic-mute hook disabled");
+				} else {
+					void* setter = reinterpret_cast<std::uint8_t*>(plugin) + kSetLocalMicMutedRva;
+					if (MH_CreateHook(setter, &SetLocalMicMutedDetour,
+						reinterpret_cast<void**>(&g_origSetLocalMicMuted)) == MH_OK &&
+						MH_EnableHook(setter) == MH_OK) {
+						micMuteHookInstalled = true;
+						VB_LOG("[overlay] native Vivox local-mic mute hook installed at %p", setter);
+					} else {
+						VB_LOG("[overlay] failed to install native Vivox local-mic mute hook");
+					}
+				}
+			}
+		}
 		if (game) {
 			if (!teamHookInstalled) {
 				void* notify = reinterpret_cast<void*>(GetProcAddress(game,
@@ -244,11 +325,13 @@ DWORD WINAPI InstallGameStateHooksThread(LPVOID) {
 				}
 			}
 		}
-		if (!teamHookInstalled || !muteHookInstalled || !muteListHookInstalled) Sleep(100);
+		if (!teamHookInstalled || !muteHookInstalled || !muteListHookInstalled || !micMuteHookDecided) Sleep(100);
 	}
 	if (!teamHookInstalled) VB_LOG("[overlay] failed to install AUTPlayerState team hook");
 	if (!muteHookInstalled) VB_LOG("[overlay] failed to install UUTLocalPlayer game-mute hook");
 	if (!muteListHookInstalled) VB_LOG("[overlay] failed to install UUTLocalPlayer voice-mute-list hook");
+	if (!micMuteHookDecided) VB_LOG("[overlay] Vivox plugin not found; native mic-mute hook disabled");
+	else if (!micMuteHookInstalled) VB_LOG("[overlay] native mic-mute hook unavailable; subtype-61 fallback remains active");
 	return 0;
 }
 

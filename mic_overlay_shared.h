@@ -41,6 +41,11 @@ struct MicState {
 	// The Vivox bridge ignores assignments older than the current match room.
 	volatile LONGLONG localTeamUpdatedTick;
 	volatile LONG localTeamColor;
+	// Published by version.dll's hook on the native Vivox plugin's mic-mute
+	// setter before that setter can suppress an unchanged subtype-61 request.
+	// known is written last when publishing the first state.
+	volatile LONG localMicMuteKnown;
+	volatile LONG localMicMuted;
 	// Odd while version.dll is rewriting the list, even when a consistent
 	// snapshot is available to vivoxsdk_x64.dll.
 	volatile LONG mutedGeneration;
@@ -48,8 +53,9 @@ struct MicState {
 	MutedPlayerState mutedPlayers[kMaxMutedPlayers];
 };
 
-// V5 separates authoritative team state from the displayed local speaker color.
-inline const wchar_t* kMappingName = L"Local\\VoiceBypassMicStateV5";
+// V6 adds the native mic-mute setter state used when UT4 suppresses a duplicate
+// subtype-61 request.
+inline const wchar_t* kMappingName = L"Local\\VoiceBypassMicStateV6";
 
 // Opens (creating if necessary) the shared mapping. Safe to call from either
 // side in either order: CreateFileMappingW returns a handle to the existing
