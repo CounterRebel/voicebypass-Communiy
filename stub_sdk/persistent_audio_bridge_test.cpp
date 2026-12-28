@@ -40,11 +40,11 @@ int main() {
 		std::printf("%s: %s\n", ok ? "PASS" : "FAIL", text);
 		if (!ok) ++failures;
 	};
-	check(!bridge.muted(), "standalone bridge defaults to an open microphone until a PTT mute request arrives");
+	check(bridge.muted(), "before joining a game server the microphone is muted");
 	bridge.set_voice_chat_enabled(false);
-	check(!bridge.voice_chat_enabled() && bridge.muted(), "disabling Voice Chat mutes capture and playback");
+	check(!bridge.voice_chat_enabled() && bridge.muted(), "Voice Chat remains muted outside a game server");
 	bridge.set_voice_chat_enabled(true);
-	check(bridge.voice_chat_enabled() && !bridge.muted(), "enabling Voice Chat restores capture and playback without a PTT transition");
+	check(bridge.voice_chat_enabled() && bridge.muted(), "re-enabling Voice Chat does not open the microphone outside a game server");
 	auto pump = [&](int milliseconds) {
 		const auto end = GetTickCount64() + milliseconds;
 		while (GetTickCount64() < end) {
@@ -60,6 +60,10 @@ int main() {
 	bool ok = pump(1500);
 	check(ok && bridge.relay_connected() && server.connection_count() == 1 && !bridge.active(),
 		"menu establishes one authenticated relay connection without opening audio");
+	check(bridge.muted(), "menu keeps the microphone muted outside a game server");
+	check(bridge.muted(), "the default mute state cannot open the microphone outside a game server");
+	bridge.set_muted(false);
+	check(bridge.muted(), "an observed native unmute remains room-gated in the menu");
 	peerStarted = peer.start("127.0.0.1", server.port(), bytes, GetTickCount64(), error) && peer.set_room("match", error);
 	ok = ok && peerStarted && pump(1500) && peer.in_desired_room();
 	in_match.store(true);
@@ -67,9 +71,21 @@ int main() {
 	ok = ok && pump(1500);
 	check(ok && bridge.relay_connected() && server.connection_count() == 2,
 		"entering a match does not create another relay connection");
+	check(!bridge.muted(), "the native unmute state opens the microphone after entering a game server");
+	bridge.set_muted(true);
+	check(bridge.muted(), "an explicit in-game mute request mutes the microphone");
+	bridge.set_muted(false);
+	bridge.set_voice_chat_enabled(false);
+	check(bridge.muted(), "in-game Voice Chat checkbox mutes capture and playback");
+	bridge.set_audio_enabled(true);
+	check(bridge.muted(), "session-add cannot bypass an unticked Voice Chat checkbox");
+	bridge.set_voice_chat_enabled(true);
+	check(!bridge.muted(), "in-game Voice Chat re-enable restores capture and playback");
+	check(!bridge.muted(), "in-game unmute re-enables capture");
 	in_match.store(false);
 	bridge.set_audio_enabled(false);
 	ok = ok && pump(1000);
+	check(bridge.muted(), "leaving the game server mutes the microphone");
 	check(ok && departure && bridge.relay_connected() && server.connection_count() == 2 && !bridge.active(),
 		"leaving the match notifies peers, closes audio and keeps the relay connection");
 	peer.stop();

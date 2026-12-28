@@ -35,10 +35,11 @@ before voice can connect.
 
 The in-game Voice Chat checkbox is the global voice control. Unchecking it
 mutes your microphone and all other players; checking it again restores both
-without restarting the game. Push-to-talk and explicit microphone mute still
-apply while Voice Chat is enabled. The client starts ready to transmit because
-UT4 does not always send an initial microphone-state event, but that default
-never overrides the Voice Chat checkbox.
+without restarting the game. Outside a live game-server room, the microphone is
+always forced muted. Inside a live room, the client follows UT4's requested
+microphone state directly, including when UT4 suppresses a duplicate native
+subtype-61 request. Push-to-talk and explicit microphone mute therefore remain
+fail-closed without requiring an unsafe open-mic default.
 
 In deathmatch, voice and speaking indicators are shared with players in the
 same match. Team modes remain team-scoped. Per-player mute still applies.

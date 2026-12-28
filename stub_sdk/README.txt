@@ -322,28 +322,33 @@ The first implementation is an isolated ABI surface test:
   request +0x38 (a 32-bit normalized bool) is read directly in issue() and
   forwarded to AudioBridge::set_muted(), which gates whether captured audio
   is encoded/sent (capture still drains so WASAPI/the accumulator never
-  falls behind). The bridge now defaults to unmuted because live tracing found
-  that UT4 can run an entire session without issuing subtype 61 at all. A
-  muted default therefore left the player permanently voiceless with no event
-  available to reopen the microphone. The former VIVOX_FORCE_OPEN_MIC launch
-  override was removed; a real subtype-61 request still overrides the default
-  immediately, preserving push-to-talk and explicit microphone mute behavior.
+  falls behind). The cached PTT state defaults to muted. version.dll also hooks
+  the installed plugin's native mic-mute setter at RVA 0x1B420 and publishes its
+  requested state before the plugin's object+0x45E cache can suppress an unchanged
+  subtype-61 request. vivoxsdk_x64.dll consumes that state through the V6 shared
+  mapping; subtype 61 remains a compatible fallback. The room-membership gate
+  keeps the effective microphone muted outside a live game-server voice room and
+  mutes it again after leaving.
 
-  The open default is deliberately subordinate to UT4's Voice Chat checkbox.
+  The Voice Chat checkbox remains the global in-game control. Clearing it gates
+  capture and all incoming playback; checking it again restores audio without a
+  game restart.
+
   The SDK polls bVoiceChatEnabled in GameUserSettings.ini. Clearing the checkbox
   disables the audio pump, gates queued and newly received playback, and mutes
   capture; checking it again restores audio_enabled because UT4 also sends a
   native subtype-2 session-end request when the box is cleared. Without that
   explicit restart, the first off/on cycle left the pump stopped until the game
   restarted. This makes the checkbox a global send-and-receive privacy control
-  rather than allowing the open microphone default to bypass the user's choice.
+  while the client is connected to a game-server voice room.
 
-  The subtype-61 field offset and the fact its response is fully ignored by the
-  plugin were confirmed by direct disassembly of the installed plugin's own
-  mute-setter function (plugin RVA 0x1B420, which constructs the request via
-  vx_req_connector_mute_local_mic_create and writes the bool at +0x38 before
-  vx_issue_request). Regression tests cover the open default, checkbox mute,
-  checkbox re-enable state and persistent-ticket standalone launch behavior.
+  The subtype-61 field offset and the setter's object+0x45E request-suppression
+  cache were confirmed by direct disassembly of the installed plugin's own
+  mute-setter function. The hook is enabled only when that plugin's full SHA-256
+  matches the reverse-engineered build; otherwise capture remains fail-closed and
+  ordinary subtype-61 requests still work. Regression tests cover pre-server mute,
+  synchronized in-room unmute, checkbox/session-add privacy gating, PTT gating,
+  server-exit mute and persistent-ticket standalone launch behavior.
 - Device enumeration subtypes 87/88 deliberately always fail, even under the
   opt-in synthetic-success build, and this is a verified safety requirement, not
   just unfinished work: vivox-abi-findings.txt states both render/capture device

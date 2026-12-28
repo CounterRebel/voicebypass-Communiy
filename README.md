@@ -35,14 +35,12 @@ several critical usability fixes:
 
 - The replacement `vivoxsdk_x64.dll` builds and loads in the UT4 Vivox plugin
   path.
-- The bridge starts with the microphone available because UT4 can complete an
-  entire session without sending its subtype-61 microphone-state request. The
-  former `VIVOX_FORCE_OPEN_MIC` launch override is no longer required; any real
-  push-to-talk/mute request still takes effect immediately.
-- UT4's **Voice Chat** checkbox is the authoritative global control. Clearing it
-  stops outgoing capture and silences all incoming players; checking it again
-  restarts audio without requiring a game restart. This prevents the open
-  default from bypassing the player's in-game choice.
+- The bridge keeps the microphone muted until it joins a live game-server voice
+  room. While connected, the Voice Chat checkbox and PTT/mute state control
+  capture; leaving the server mutes the microphone again.
+- UT4's **Voice Chat** checkbox remains the authoritative in-game global control.
+  Clearing it stops outgoing capture and silences all incoming players; checking
+  it again restarts audio without requiring a game restart.
 - Match-room and team-color routing uses client-declared state for cooperating
   clients; it does not enforce team confidentiality against modified clients.
 - In-game per-player mute is supported through the Vivox-compatible request

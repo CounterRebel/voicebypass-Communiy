@@ -74,6 +74,7 @@ public:
 		if (channel.empty() || host.empty() || port == 0) return;
 		channel_ = channel;
 		tracking_room_ = false;
+		room_active_.store(false);
 		audio_enabled_.store(true);
 		host_ = host;
 		port_ = port;
@@ -92,6 +93,7 @@ public:
 		}
 		channel_.clear();
 		tracking_room_ = true;
+		room_active_.store(false);
 		audio_enabled_.store(false);
 		host_ = host;
 		port_ = port;
@@ -126,10 +128,15 @@ public:
 	// the plugin only issues a subtype-61 request when the requested mute
 	// state differs from its last-sent one, so this flag should not be
 	// clobbered by a session transition it never asked to be told about).
+	//
+	// The bridge starts muted and opens only after either the native plugin's
+	// mic-mute setter hook or a subtype-61 request reports an explicit unmute.
+	// The setter hook runs before UT4's cached-state check, so it still publishes
+	// the requested state when UT4 suppresses a duplicate subtype-61 request.
 	void set_muted(bool muted) { muted_.store(muted); }
 	void set_voice_chat_enabled(bool enabled) { voice_chat_enabled_.store(enabled); }
 	bool voice_chat_enabled() const { return voice_chat_enabled_.load(); }
-	bool muted() const { return !voice_chat_enabled() || muted_.load(); }
+	bool muted() const { return !room_active_.load() || !voice_chat_enabled() || muted_.load(); }
 
 	// UT4's own "mute this player" UI (right-click a name in the scoreboard)
 	// issues vx_req_session_set_participant_mute_for_me_create (subtype 27)
@@ -253,12 +260,15 @@ private:
 				nextTicketReload = now + 5000;
 			}
 			const std::string desired = audio_enabled_.load() ? (tracking_room_ ? room_hook() : channel_) : std::string();
+			if (desired.empty()) room_active_.store(false);
 			if (!relay.set_room(desired, error)) {
+				room_active_.store(false);
 				if (log_hook) log_hook(("relay: invalid match room: " + error).c_str());
 				Sleep(100);
 				continue;
 			}
 			if (!relay.tick(now, 20, events, error) && log_hook) log_hook(("relay: " + error).c_str());
+			room_active_.store(!desired.empty() && relay.in_desired_room());
 			for (const auto& event : events) {
 				if (event.kind == voice_relay::SessionEvent::Kind::reply && event.command == voice_relay::protocol::auth_ticket && log_hook)
 					log_hook("relay: server does not support account authentication; presence unavailable");
@@ -354,7 +364,7 @@ private:
 						squareSum += normalized * normalized;
 					}
 					double energy = squareSum > 0.0 ? std::sqrt(squareSum / samples.size()) : 0.0;
-					bool activeNow = !muted_.load() && energy >= speakingThreshold;
+					bool activeNow = !muted() && energy >= speakingThreshold;
 					if (activeNow) {
 						quietCaptureEvents = 0;
 						if (!speaking) {
@@ -370,7 +380,7 @@ private:
 						std::string msg = "audio-bridge: capture-tick #" + std::to_string(captureEvents) +
 							" samples=" + std::to_string(samples.size()) +
 							" totalSamples=" + std::to_string(samplesCaptured) +
-							" muted=" + std::to_string(muted_.load() ? 1 : 0) +
+							" muted=" + std::to_string(muted() ? 1 : 0) +
 							" speaking=" + std::to_string(speaking ? 1 : 0) +
 							" energy=" + std::to_string(energy) +
 							" packetsSent=" + std::to_string(packetsSent);
@@ -382,7 +392,7 @@ private:
 				// and the accumulator's frame boundary tracking never fall
 				// behind, but never encode or send while muted -- this is
 				// the actual push-to-talk gate.
-				if (muted_.load()) {
+				if (muted()) {
 					std::vector<std::int16_t> discard;
 					while (accumulator.frame_count() > 0) {
 						if (!accumulator.pop(discard, error)) break;
@@ -547,8 +557,9 @@ private:
 	std::atomic<bool> started_{false};
 	std::atomic<bool> relay_connected_{false};
 	std::atomic<bool> audio_enabled_{false};
+	std::atomic<bool> room_active_{false};
 	std::atomic<bool> voice_chat_enabled_{true};
-	std::atomic<bool> muted_{false};
+	std::atomic<bool> muted_{true};
 	mutable std::mutex participant_mutex_;
 	std::vector<std::string> muted_participants_;
 

@@ -197,6 +197,7 @@ Win32Lock g_audio_lifecycle_lock;
 // mic_overlay_shared.h for the wire format.
 HANDLE g_mic_overlay_mapping = nullptr;
 vb_mic_overlay::MicState* g_mic_overlay_state = nullptr;
+void syncNativeMicMuteState();
 
 // Live UT4 display-name resolution ------------------------------------------
 // Neither UT4's config files nor its launch/LoadMap URL ever carry the real
@@ -382,6 +383,7 @@ DWORD WINAPI logTailThreadProc(LPVOID) {
 			lastVoiceChatEnabled = voiceChatEnabled;
 			stubTracef("audio-bridge: Voice Chat checkbox enabled=%d", voiceChatEnabled ? 1 : 0);
 		}
+		syncNativeMicMuteState();
 		HANDLE file = path.empty() ? INVALID_HANDLE_VALUE : CreateFileW(path.c_str(), GENERIC_READ,
 			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
 			nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -425,6 +427,20 @@ void ensureMicOverlayMappingOpen() {
 		g_mic_overlay_mapping = vb_mic_overlay::OpenMicStateMapping(&g_mic_overlay_state);
 	}
 	ensureLogTailThreadStarted();
+}
+
+void syncNativeMicMuteState() {
+	if (!g_mic_overlay_state)
+		g_mic_overlay_mapping = vb_mic_overlay::OpenMicStateMapping(&g_mic_overlay_state);
+	if (!g_mic_overlay_state ||
+		InterlockedCompareExchange(&g_mic_overlay_state->localMicMuteKnown, 0, 0) == 0) return;
+	const bool muted = InterlockedCompareExchange(&g_mic_overlay_state->localMicMuted, 0, 0) != 0;
+	static int lastMuted = -1;
+	g_audio_bridge.set_muted(muted);
+	if (lastMuted != static_cast<int>(muted)) {
+		stubTracef("audio-bridge: native mic-mute setter synchronized=%d", muted ? 1 : 0);
+		lastMuted = muted ? 1 : 0;
+	}
 }
 
 // VB_PLAYER_NAME and VB_PLAYER_TEAM remain explicit overrides for testing and
@@ -1034,7 +1050,13 @@ void destroyMessage(void* message) {
 }
 
 bool queueSyntheticContinuationEvents(std::uint64_t generation, void* request, std::uint32_t subtype) {
-	if (!STUB_SYNTHETIC_SUCCESS_RESPONSES || (subtype != 6 && subtype != 8)) return true;
+#if !STUB_SYNTHETIC_SUCCESS_RESPONSES
+	(void)generation;
+	(void)request;
+	(void)subtype;
+	return true;
+#else
+	if (subtype != 6 && subtype != 8) return true;
 	const char* groupName = nullptr;
 	const char* sessionName = nullptr;
 	if (subtype == 6) {
@@ -1085,6 +1107,7 @@ bool queueSyntheticContinuationEvents(std::uint64_t generation, void* request, s
 		return true;
 	};
 	return queueEvent(20, 0, 0, false) && queueEvent(21, 0, 0, false) && queueEvent(26, 0, 0, true);
+#endif
 }
 
 // Synthesizes the one real (non-test-only) continuation this project has so
@@ -1565,7 +1588,9 @@ int issue(void* request, int* count) {
 		// before being trusted to the same standard as the flags above.
 		write32(response, 0x1C, 0);
 		write32(response, 0x20, 0);
-	} else if (STUB_SYNTHETIC_SUCCESS_RESPONSES && (subtype == 1 || subtype == 6 || subtype == 8 || subtype == 131)) {
+	}
+#if STUB_SYNTHETIC_SUCCESS_RESPONSES
+	else if (subtype == 1 || subtype == 6 || subtype == 8 || subtype == 131) {
 		write32(response, 0x1C, 0);
 		write32(response, 0x20, 0);
 		writePointer(response, 0x30, request);
@@ -1592,7 +1617,9 @@ int issue(void* request, int* count) {
 			}
 			writePointer(response, 0x40, copy);
 		}
-	} else {
+	}
+#endif
+	else {
 		write32(response, 0x1C, 1);
 		write32(response, 0x20, kRequestNotImplemented);
 	}
