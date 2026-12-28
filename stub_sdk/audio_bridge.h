@@ -126,6 +126,17 @@ public:
 	// the plugin only issues a subtype-61 request when the requested mute
 	// state differs from its last-sent one, so this flag should not be
 	// clobbered by a session transition it never asked to be told about).
+	//
+	// Default starts unmuted (see muted_ below): a live-traced playthrough
+	// showed the plugin can go an entire match without ever issuing a
+	// subtype-61 request at all, not just skipping a later unmute. If this
+	// mirror defaulted to muted, a player whose PTT binding/mode never
+	// triggers that request would be permanently and silently voiceless
+	// with no way to self-unmute. This previously required a separate
+	// VIVOX_FORCE_OPEN_MIC launch-script override (removed in fafb3c2); it
+	// is restored here as the bridge's own default so every install gets it
+	// without relying on the launch script, while a real subtype-61 request
+	// still immediately takes effect and overrides this default either way.
 	void set_muted(bool muted) { muted_.store(muted); }
 	bool muted() const { return muted_.load(); }
 
@@ -564,7 +575,7 @@ private:
 	std::atomic<bool> started_{false};
 	std::atomic<bool> relay_connected_{false};
 	std::atomic<bool> audio_enabled_{false};
-	std::atomic<bool> muted_{true};
+	std::atomic<bool> muted_{false};
 	mutable std::mutex participant_mutex_;
 	std::vector<std::string> muted_participants_;
 
