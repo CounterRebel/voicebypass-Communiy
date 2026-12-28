@@ -91,6 +91,9 @@ if (-not (Test-Path -LiteralPath $caddyExecutable)) {
 
 $caddyfileContent = @"
 $hostName {
+	tls {
+		key_type rsa2048
+	}
 	reverse_proxy 127.0.0.1:$ticketPort
 }
 "@

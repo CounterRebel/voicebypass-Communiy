@@ -57,6 +57,7 @@ $caddyfile = @"
 }
 $hostName {
 	tls {
+		key_type rsa2048
 		issuer acme {
 			disable_http_challenge
 		}
