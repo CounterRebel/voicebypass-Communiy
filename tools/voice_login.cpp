@@ -932,6 +932,7 @@ bool curl_https_post(const std::wstring& host, unsigned short port, const std::w
 	if (port != INTERNET_DEFAULT_HTTPS_PORT) url += L":" + std::to_wstring(port);
 	url += path;
 	std::wstring command = (bundled ? L"curl-openssl.exe" : L"curl.exe");
+	if (bundled) command += L" --http1.1 --tlsv1.2 --tls-max 1.2";
 	command += L" --proto =https --silent --show-error --ssl-revoke-best-effort "
 		L"--connect-timeout 10 --max-time 30 --request POST --header \"Content-Type: application/json\" "
 		L"--data-binary @- --write-out \"\\n%{http_code}\" --url \"" + url + L"\"";

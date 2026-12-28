@@ -39,8 +39,9 @@ apply.
 
 The package includes the official curl for Windows LibreSSL build as a final
 HTTPS enrollment fallback when the local Windows Schannel/LSA stack cannot
-complete TLS. Its license is included as CURL-COPYING.txt. Certificate and
-hostname validation remain enabled.
+complete TLS. The fallback uses TLS 1.2 and HTTP/1.1 for compatibility with
+older service TLS endpoints. Its license is included as CURL-COPYING.txt.
+Certificate and hostname validation remain enabled.
 
 This is unofficial community software, not affiliated with or endorsed by
 Epic Games, Unreal Tournament, or Vivox. Only install it if you trust the
