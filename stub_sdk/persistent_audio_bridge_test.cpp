@@ -52,11 +52,11 @@ int main() {
 		std::printf("%s: %s\n", ok ? "PASS" : "FAIL", text);
 		if (!ok) ++failures;
 	};
-	check(!bridge.muted(), "outside a match the standalone microphone is forced open");
+	check(bridge.muted(), "before joining a game server the microphone is muted");
 	bridge.set_voice_chat_enabled(false);
-	check(!bridge.voice_chat_enabled() && !bridge.muted(), "outside-game force-open overrides the Voice Chat checkbox");
+	check(!bridge.voice_chat_enabled() && bridge.muted(), "Voice Chat remains muted outside a game server");
 	bridge.set_voice_chat_enabled(true);
-	check(bridge.voice_chat_enabled() && !bridge.muted(), "re-enabling Voice Chat preserves outside-game force-open");
+	check(bridge.voice_chat_enabled() && bridge.muted(), "re-enabling Voice Chat does not open the microphone outside a game server");
 	auto pump = [&](int milliseconds) {
 		const auto end = GetTickCount64() + milliseconds;
 		while (GetTickCount64() < end) {
@@ -72,18 +72,16 @@ int main() {
 	bool ok = pump(1500);
 	check(ok && bridge.relay_connected() && server.connection_count() == 1 && !bridge.active(),
 		"menu establishes one authenticated relay connection without opening audio");
-	check(bridge.force_open_mic() && !bridge.muted(),
-		"outside a match the microphone is forced open");
+	check(bridge.muted(), "menu keeps the microphone muted outside a game server");
 	bridge.set_muted(true);
-	check(!bridge.muted(), "outside-game force-open overrides the checkbox mute state");
+	check(bridge.muted(), "PTT state cannot open the microphone outside a game server");
 	peerStarted = peer.start("127.0.0.1", server.port(), bytes, GetTickCount64(), error) && peer.set_room("match", error);
 	ok = ok && peerStarted && pump(1500) && peer.in_desired_room();
 	in_match.store(true);
 	ok = ok && pump(1500);
 	check(ok && bridge.relay_connected() && server.connection_count() == 2,
 		"entering a match does not create another relay connection and keeps tracking audio enabled");
-	check(!bridge.force_open_mic() && bridge.muted(),
-		"entering a match disables force-open and honors the Voice Chat checkbox");
+	check(bridge.muted(), "entering a game server honors the current PTT mute state");
 	bridge.set_muted(false);
 	bridge.set_voice_chat_enabled(false);
 	check(bridge.muted(), "in-game Voice Chat checkbox mutes capture and playback");
@@ -93,8 +91,7 @@ int main() {
 	in_match.store(false);
 	bridge.set_audio_enabled(false);
 	ok = ok && pump(1000);
-	check(bridge.force_open_mic() && !bridge.muted(),
-		"leaving a match restores force-open microphone behavior");
+	check(bridge.muted(), "leaving the game server mutes the microphone");
 	check(ok && departure && bridge.relay_connected() && server.connection_count() == 2 && !bridge.active(),
 		"leaving the match notifies peers, closes audio and keeps the relay connection");
 	peer.stop();

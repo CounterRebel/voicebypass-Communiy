@@ -185,8 +185,8 @@ function Start-VoiceClient {
 		# standalone client must explicitly select legacy mode, which uses its saved ticket and
 		# transport key instead of the isolated session file created by the other launcher.
 		$env:NCP_CONVERGENCE_MODE = 'legacy'
-		# The standalone path has no isolated launcher's initial mute synchronization. Start
-		# open so captured frames are transmitted; UT4's normal mute/PTT requests still apply.
+		# Seed the in-room PTT state for standalone launches. The SDK's room gate keeps
+		# the microphone muted until the client joins a live game-server voice room.
 		$env:VIVOX_FORCE_OPEN_MIC = '1'
 		$null = Start-Process -FilePath $launcher -ArgumentList @('--launch-game-ready', ('"' + $GamePath + '"')) -WindowStyle Hidden
 		$scriptPath = Join-Path $directory 'Start-UT4Voice.ps1'
