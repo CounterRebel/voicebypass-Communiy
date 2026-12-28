@@ -89,6 +89,25 @@ int main() {
 		return 1;
 	}
 	std::string error;
+	std::string curl_response;
+	check(valid_curl_https_host(L"voice.ut4convergence.com") &&
+		!valid_curl_https_host(L"voice.ut4convergence.com\" --insecure"),
+		"curl enrollment fallback accepts only safe DNS host names");
+	check(!curl_https_post(L"voice.ut4convergence.com", 443, L"/other", "{}", curl_response, error) &&
+		error == "curl enrollment fallback rejected the service URL",
+		"curl enrollment fallback is restricted to the enrollment endpoint");
+	error.clear();
+	check(parse_curl_https_response("{\"ticket\":\"ok\"}\n200", curl_response, error) &&
+		curl_response == "{\"ticket\":\"ok\"}", "curl enrollment fallback separates a successful HTTP status");
+	error.clear();
+	check(!parse_curl_https_response("{\"error\":\"convergence_banned\"}\n403", curl_response, error) &&
+		error == "server returned HTTP 403" && curl_response == "{\"error\":\"convergence_banned\"}",
+		"curl enrollment fallback preserves non-200 response bodies");
+	error.clear();
+	check(!parse_curl_https_response("invalid", curl_response, error) &&
+		error == "curl enrollment fallback returned no HTTP status",
+		"curl enrollment fallback rejects output without a status marker");
+	error.clear();
 	check(save_login_credentials("test-user", "test-password", error), "synthetic login credentials are saved with DPAPI");
 	std::vector<std::uint8_t> old_ticket(voice_relay::Ticket::encoded_size, 0);
 	check(voice_relay::TicketStore::save(old_ticket, error), "expired ticket fixture is cached");

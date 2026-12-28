@@ -754,12 +754,155 @@ bool refresh_login(const std::wstring& master_host, const std::string& basic_aut
 	return saved;
 }
 
+bool valid_curl_https_host(const std::wstring& host) {
+	if (host.empty()) return false;
+	for (wchar_t ch : host) {
+		if (!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
+			(ch >= L'0' && ch <= L'9') || ch == L'.' || ch == L'-')) return false;
+	}
+	return true;
+}
+
+bool parse_curl_https_response(const std::string& output, std::string& response, std::string& error) {
+	const std::size_t marker = output.rfind('\n');
+	if (marker == std::string::npos) {
+		error = "curl enrollment fallback returned no HTTP status";
+		return false;
+	}
+	std::string status = output.substr(marker + 1);
+	if (!status.empty() && status.back() == '\r') status.pop_back();
+	if (status.size() != 3 || !std::all_of(status.begin(), status.end(),
+		[](unsigned char ch) { return ch >= '0' && ch <= '9'; })) {
+		error = "curl enrollment fallback returned an invalid HTTP status";
+		return false;
+	}
+	response = output.substr(0, marker);
+	const unsigned long status_code = std::strtoul(status.c_str(), nullptr, 10);
+	if (status_code != 200) {
+		error = "server returned HTTP " + std::to_string(status_code);
+		return false;
+	}
+	return true;
+}
+
+bool curl_https_post(const std::wstring& host, unsigned short port, const std::wstring& path,
+	const std::string& body, std::string& response, std::string& error) {
+	if (!valid_curl_https_host(host) || path != L"/enroll") {
+		error = "curl enrollment fallback rejected the service URL";
+		return false;
+	}
+	wchar_t system_directory[MAX_PATH]{};
+	const UINT system_length = GetSystemDirectoryW(system_directory, MAX_PATH);
+	if (system_length == 0 || system_length >= MAX_PATH) {
+		error = "could not resolve the Windows system directory";
+		return false;
+	}
+	const std::wstring curl_path = std::wstring(system_directory, system_length) + L"\\curl.exe";
+	if (GetFileAttributesW(curl_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+		error = "Windows curl.exe is unavailable";
+		return false;
+	}
+
+	SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, TRUE};
+	HANDLE input_read = nullptr, input_write = nullptr, output_read = nullptr, output_write = nullptr;
+	if (!CreatePipe(&input_read, &input_write, &attributes, 0) ||
+		!CreatePipe(&output_read, &output_write, &attributes, 0)) {
+		if (input_read) CloseHandle(input_read);
+		if (input_write) CloseHandle(input_write);
+		if (output_read) CloseHandle(output_read);
+		if (output_write) CloseHandle(output_write);
+		error = "could not create curl enrollment pipes";
+		return false;
+	}
+	if (!SetHandleInformation(input_write, HANDLE_FLAG_INHERIT, 0) ||
+		!SetHandleInformation(output_read, HANDLE_FLAG_INHERIT, 0)) {
+		CloseHandle(input_read);
+		CloseHandle(input_write);
+		CloseHandle(output_read);
+		CloseHandle(output_write);
+		error = "could not secure curl enrollment pipes";
+		return false;
+	}
+
+	std::wstring url = L"https://" + host;
+	if (port != INTERNET_DEFAULT_HTTPS_PORT) url += L":" + std::to_wstring(port);
+	url += path;
+	std::wstring command = L"curl.exe --proto =https --silent --show-error --connect-timeout 10 --max-time 30 "
+		L"--request POST --header \"Content-Type: application/json\" --data-binary @- "
+		L"--write-out \"\\n%{http_code}\" --url \"" + url + L"\"";
+	std::vector<wchar_t> command_buffer(command.begin(), command.end());
+	command_buffer.push_back(L'\0');
+	STARTUPINFOW startup{sizeof(startup)};
+	startup.dwFlags = STARTF_USESTDHANDLES;
+	startup.hStdInput = input_read;
+	startup.hStdOutput = output_write;
+	startup.hStdError = output_write;
+	PROCESS_INFORMATION process{};
+	const BOOL started = CreateProcessW(curl_path.data(), command_buffer.data(), nullptr, nullptr, TRUE,
+		CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
+	CloseHandle(input_read);
+	CloseHandle(output_write);
+	if (!started) {
+		CloseHandle(input_write);
+		CloseHandle(output_read);
+		error = "could not start curl.exe: " + std::to_string(GetLastError());
+		return false;
+	}
+
+	DWORD written = 0;
+	const bool body_sent = body.empty() ||
+		(WriteFile(input_write, body.data(), static_cast<DWORD>(body.size()), &written, nullptr) && written == body.size());
+	CloseHandle(input_write);
+	std::string output;
+	char buffer[4096];
+	DWORD read = 0;
+	bool bounded = true;
+	while (ReadFile(output_read, buffer, sizeof(buffer), &read, nullptr) && read > 0) {
+		if (output.size() + read > 65536) {
+			bounded = false;
+			TerminateProcess(process.hProcess, 1);
+			break;
+		}
+		output.append(buffer, read);
+	}
+	CloseHandle(output_read);
+	const DWORD wait_result = WaitForSingleObject(process.hProcess, 5000);
+	DWORD exit_code = 1;
+	if (wait_result == WAIT_OBJECT_0) GetExitCodeProcess(process.hProcess, &exit_code);
+	else TerminateProcess(process.hProcess, 1);
+	CloseHandle(process.hProcess);
+	CloseHandle(process.hThread);
+	if (!body_sent) {
+		error = "could not send the enrollment body to curl.exe";
+		return false;
+	}
+	if (!bounded) {
+		error = "curl enrollment response too large";
+		return false;
+	}
+	if (wait_result != WAIT_OBJECT_0 || exit_code != 0) {
+		error = "curl enrollment fallback failed (exit " + std::to_string(exit_code) + ")";
+		return false;
+	}
+	return parse_curl_https_response(output, response, error);
+}
+
 bool enroll_ticket(const std::wstring& ticket_host, unsigned short ticket_port, const std::string& exchange_code,
 	std::vector<std::uint8_t>& ticket_bytes, voice_relay::secure::Key& relay_key, std::string& error) {
 	std::string request_body = ticket_service::json_object_single_field("exchange_code", exchange_code);
 	std::string response;
-	if (!ticket_service::https_post(ticket_host, ticket_port, L"/enroll", std::string(), "application/json",
-			request_body, response, error)) {
+	bool requested = ticket_service::https_post(ticket_host, ticket_port, L"/enroll", std::string(), "application/json",
+		request_body, response, error);
+	if (!requested && error.find("request failed: 12175") != std::string::npos) {
+		const std::string winhttp_error = error;
+		std::string curl_error;
+		response.clear();
+		requested = curl_https_post(ticket_host, ticket_port, L"/enroll", request_body, response, curl_error);
+		if (requested) error.clear();
+		else error = winhttp_error + "; " + curl_error;
+	}
+	if (!request_body.empty()) SecureZeroMemory(request_body.data(), request_body.size());
+	if (!requested) {
 		std::string api_error;
 		if (ticket_service::json_string_field(response, "error", api_error) && api_error == "convergence_banned")
 			error = "account is banned from Convergence voice";
