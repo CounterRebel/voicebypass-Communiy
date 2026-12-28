@@ -737,6 +737,9 @@ bool apply_client_update(const std::wstring& root, const std::wstring& package, 
 		{L"UT4VoiceClient-GUI-Installer.exe", directory + L"\\UT4VoiceClient-Uninstaller.exe"}};
 	for (const auto& name : {L"voice_login.exe", L"Start-UT4Voice.ps1", L"client-release.json", L"client-release.p7s"})
 		files.emplace_back(name, directory + L"\\" + name);
+	for (const auto& name : {L"curl-openssl.exe", L"CURL-COPYING.txt"}) {
+		if (payload.find(name) != payload.end()) files.emplace_back(name, directory + L"\\" + name);
+	}
 	const std::wstring suffix = L".voice-update-" + std::to_wstring(GetCurrentProcessId());
 	std::vector<bool> existed;
 	bool staged = true;
@@ -842,6 +845,14 @@ void install(HWND window) {
 		L"version.dll", L"vivoxsdk_x64.dll"}) {
 		if (!copy_file(module_directory() + L"\\" + name, g_install_dir + L"\\" + name)) {
 			show_error(window, L"Could not install the client support files. Installation is incomplete.");
+			return;
+		}
+	}
+	for (const auto& name : {L"curl-openssl.exe", L"CURL-COPYING.txt"}) {
+		const std::wstring source_path = module_directory() + L"\\" + name;
+		if (GetFileAttributesW(source_path.c_str()) != INVALID_FILE_ATTRIBUTES &&
+			!copy_file(source_path, g_install_dir + L"\\" + name)) {
+			show_error(window, L"Could not install the optional HTTPS fallback. Installation is incomplete.");
 			return;
 		}
 	}

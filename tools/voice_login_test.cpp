@@ -120,13 +120,13 @@ int main() {
 	std::wstring config_path;
 	stub_sdk::ConnectionConfig endpoint;
 	check(stub_sdk::connection_config_path(config_path, error) &&
-		_putenv_s("VIVOX_RELAY_HOST", "relay.example.org") == 0 && _putenv_s("VIVOX_RELAY_PORT", "12345") == 0 &&
+		_putenv_s("VIVOX_RELAY_HOST", "45-66-136-15.SSLIP.IO") == 0 && _putenv_s("VIVOX_RELAY_PORT", "12345") == 0 &&
 		ensure_relay_config(error) && resolve_presence_relay(endpoint, error) &&
-		endpoint.host == "relay.example.org" && endpoint.port == 12345,
-		"configuration migrates legacy per-user relay settings");
+		endpoint.host == "45.66.136.15" && endpoint.port == 12345,
+		"configuration repairs the legacy sslip relay host");
 	check(_putenv_s("VIVOX_RELAY_HOST", "other.example.org") == 0 && ensure_relay_config(error) &&
-		resolve_presence_relay(endpoint, error) && endpoint.host == "relay.example.org" && endpoint.port == 12345,
-		"existing configuration is preserved over later environment changes");
+		resolve_presence_relay(endpoint, error) && endpoint.host == "45.66.136.15" && endpoint.port == 12345,
+		"existing canonical configuration is preserved over later environment changes");
 	check(WritePrivateProfileStringW(L"Connection", L"relay_port", L"invalid", config_path.c_str()) &&
 		!ensure_relay_config(error) && !resolve_presence_relay(endpoint, error),
 		"initialization and presence reject malformed configuration");
@@ -134,6 +134,12 @@ int main() {
 	check(_putenv_s("VIVOX_RELAY_HOST", "bad host") == 0 && !ensure_relay_config(error) &&
 		GetFileAttributesW(config_path.c_str()) == INVALID_FILE_ATTRIBUTES,
 		"invalid legacy host does not create configuration");
+	check(WritePrivateProfileStringW(L"Connection", L"relay_host", L"relay.example.org", config_path.c_str()) &&
+		WritePrivateProfileStringW(L"Connection", L"relay_port", L"12345", config_path.c_str()) &&
+		!ensure_relay_config(error), "unknown preserved relay host is rejected");
+	check(WritePrivateProfileStringW(L"Connection", L"relay_host", L"45.66.136.15", config_path.c_str()) &&
+		ensure_relay_config(error), "canonical preserved relay host is accepted");
+	check(DeleteFileW(config_path.c_str()) != FALSE, "relay configuration fixture is reset");
 	check(_putenv_s("VIVOX_RELAY_HOST", "") == 0 && _putenv_s("VIVOX_RELAY_PORT", "70000") == 0 &&
 		!ensure_relay_config(error) && GetFileAttributesW(config_path.c_str()) == INVALID_FILE_ATTRIBUTES,
 		"invalid legacy port does not create configuration");

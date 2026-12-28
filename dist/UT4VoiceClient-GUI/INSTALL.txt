@@ -28,8 +28,9 @@ The current launcher does not check for or install client updates. Older
 installed packages may still contain their previous updater.
 
 The relay endpoint is stored in %LOCALAPPDATA%\UT4VoiceRelay\connection.ini.
-The installer preserves an existing file and, when creating it, uses existing
-VIVOX_RELAY_HOST and VIVOX_RELAY_PORT settings if present. It does not write
+The deployed relay host is 45.66.136.15 on port 52020. Known stale sslip.io
+or numeric relay-host overrides are repaired automatically; unknown relay hosts
+are rejected. The installer preserves a valid existing port and does not write
 persistent environment variables. Invalid configuration must be corrected
 before voice can connect.
 
@@ -38,10 +39,11 @@ same match. Team modes remain team-scoped. Push-to-talk and player mute still
 apply.
 
 Certificate and hostname validation remain enabled for voice enrollment. The
-ticket service uses voice.ut4convergence.com by default and repairs known stale
-sslip.io/IP overrides before connecting. Native Windows HTTPS is used first,
-with the Windows System32 curl transport retained only as a final fallback.
-Relay host and port settings remain independent from ticket enrollment.
+ ticket service uses voice.ut4convergence.com by default and repairs known stale
+ sslip.io/IP overrides before connecting. Native Windows HTTPS is used first;
+ the full installer also includes a pinned LibreSSL curl fallback for systems
+ whose process-specific Schannel or WinINet transport fails. Relay host and port
+ settings remain independent from ticket enrollment.
 
 This is unofficial community software, not affiliated with or endorsed by
 Epic Games, Unreal Tournament, or Vivox. Only install it if you trust the

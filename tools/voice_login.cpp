@@ -122,12 +122,33 @@ bool parse_account_id(const std::wstring& text, voice_relay::AccountId& account)
 	return true;
 }
 
+constexpr char relay_host[] = "45.66.136.15";
+
+bool normalize_relay_host(std::string& host, std::string& error) {
+	std::string normalized = host;
+	std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char c) {
+		return static_cast<char>(std::tolower(c));
+	});
+	const std::string sslip_suffix = ".sslip.io";
+	const bool stale_sslip = normalized.size() > sslip_suffix.size() &&
+		normalized.compare(normalized.size() - sslip_suffix.size(), sslip_suffix.size(), sslip_suffix) == 0;
+	const bool numeric_ip = !normalized.empty() && std::all_of(normalized.begin(), normalized.end(), [](unsigned char c) {
+		return (c >= '0' && c <= '9') || c == '.';
+	});
+	if (_stricmp(host.c_str(), relay_host) != 0 && !stale_sslip && !numeric_ip) {
+		error = "VIVOX_RELAY_HOST must be 45.66.136.15";
+		return false;
+	}
+	if (stale_sslip || numeric_ip) host = relay_host;
+	return true;
+}
+
 bool resolve_presence_relay(stub_sdk::ConnectionConfig& config, std::string& error) {
-	config.host = env_or("VIVOX_RELAY_HOST", "45.66.136.15");
+	config.host = env_or("VIVOX_RELAY_HOST", relay_host);
 	config.port = env_port_or("VIVOX_RELAY_PORT", 52020);
 	std::wstring path;
-	return stub_sdk::connection_config_path(path, error) &&
-		stub_sdk::read_connection_config(path, config, error);
+	if (!stub_sdk::connection_config_path(path, error) || !stub_sdk::read_connection_config(path, config, error)) return false;
+	return normalize_relay_host(config.host, error);
 }
 
 bool ensure_relay_config(std::string& error) {
@@ -141,13 +162,21 @@ bool ensure_relay_config(std::string& error) {
 	DWORD attributes = GetFileAttributesW(path.c_str());
 	if (attributes != INVALID_FILE_ATTRIBUTES) {
 		stub_sdk::ConnectionConfig existing;
-		return stub_sdk::read_connection_config(path, existing, error);
+		if (!stub_sdk::read_connection_config(path, existing, error) || !normalize_relay_host(existing.host, error)) return false;
+		if (existing.host != env_or("VIVOX_RELAY_HOST", relay_host)) {
+			const std::wstring host = widen(existing.host);
+			if (!WritePrivateProfileStringW(L"Connection", L"relay_host", host.c_str(), path.c_str())) {
+				error = "could not repair the per-user voice relay configuration";
+				return false;
+			}
+		}
+		return true;
 	}
 	if (GetLastError() != ERROR_FILE_NOT_FOUND) {
 		error = "could not inspect the per-user voice configuration";
 		return false;
 	}
-	const std::string host = env_or("VIVOX_RELAY_HOST", "45.66.136.15");
+	const std::string host = env_or("VIVOX_RELAY_HOST", relay_host);
 	if (host.empty() || host.size() >= 255 || !std::all_of(host.begin(), host.end(), [](unsigned char c) {
 		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
 			(c >= '0' && c <= '9') || c == '.' || c == '-';
@@ -163,12 +192,14 @@ bool ensure_relay_config(std::string& error) {
 		error = "invalid legacy relay port; correct VIVOX_RELAY_PORT before installing";
 		return false;
 	}
+	std::string normalized_host = host;
+	if (!normalize_relay_host(normalized_host, error)) return false;
 	wchar_t temporary[MAX_PATH]{};
 	if (!GetTempFileNameW(directory.c_str(), L"vbc", 0, temporary)) {
 		error = "could not stage the per-user voice configuration";
 		return false;
 	}
-	const std::string contents = "[Connection]\r\nrelay_host=" + host + "\r\nrelay_port=" + port + "\r\n";
+	const std::string contents = "[Connection]\r\nrelay_host=" + normalized_host + "\r\nrelay_port=" + port + "\r\n";
 	HANDLE file = CreateFileW(temporary, GENERIC_WRITE, 0, nullptr, TRUNCATE_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	DWORD written = 0;
 	bool saved = file != INVALID_HANDLE_VALUE && WriteFile(file, contents.data(), static_cast<DWORD>(contents.size()), &written, nullptr) &&
@@ -902,22 +933,39 @@ bool wininet_https_post(const std::wstring& host, unsigned short port, const std
 	return true;
 }
 
+bool module_sibling_path(const std::wstring& name, std::wstring& path) {
+	std::vector<wchar_t> module(32768);
+	const DWORD length = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
+	if (length == 0 || length >= module.size()) return false;
+	path.assign(module.data(), length);
+	const std::size_t slash = path.find_last_of(L"\\/");
+	if (slash == std::wstring::npos) return false;
+	path.resize(slash + 1);
+	path += name;
+	return true;
+}
+
 bool curl_https_post(const std::wstring& host, unsigned short port, const std::wstring& path,
 	const std::string& body, std::string& response, std::string& error) {
 	if (!valid_curl_https_host(host) || path != L"/enroll") {
 		error = "curl enrollment fallback rejected the service URL";
 		return false;
 	}
-	wchar_t system_directory[MAX_PATH]{};
-	const UINT system_length = GetSystemDirectoryW(system_directory, MAX_PATH);
-	if (system_length == 0 || system_length >= MAX_PATH) {
-		error = "could not resolve the Windows HTTPS fallback executable";
-		return false;
-	}
-	const std::wstring curl_path = std::wstring(system_directory, system_length) + L"\\curl.exe";
-	if (GetFileAttributesW(curl_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-		error = "the Windows HTTPS fallback executable is unavailable";
-		return false;
+	std::wstring curl_path;
+	const bool bundled = module_sibling_path(L"curl-openssl.exe", curl_path) &&
+		GetFileAttributesW(curl_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+	if (!bundled) {
+		wchar_t system_directory[MAX_PATH]{};
+		const UINT system_length = GetSystemDirectoryW(system_directory, MAX_PATH);
+		if (system_length == 0 || system_length >= MAX_PATH) {
+			error = "could not resolve the Windows HTTPS fallback executable";
+			return false;
+		}
+		curl_path = std::wstring(system_directory, system_length) + L"\\curl.exe";
+		if (GetFileAttributesW(curl_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+			error = "the HTTPS fallback executable is unavailable";
+			return false;
+		}
 	}
 
 	SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, TRUE};
@@ -944,7 +992,8 @@ bool curl_https_post(const std::wstring& host, unsigned short port, const std::w
 	std::wstring url = L"https://" + host;
 	if (port != INTERNET_DEFAULT_HTTPS_PORT) url += L":" + std::to_wstring(port);
 	url += path;
-	std::wstring command = L"curl.exe";
+	std::wstring command = bundled ? L"curl-openssl.exe" : L"curl.exe";
+	if (bundled) command += L" --http1.1 --tlsv1.2 --tls-max 1.2";
 	command += L" --proto =https --silent --show-error --ssl-revoke-best-effort "
 		L"--connect-timeout 10 --max-time 30 --request POST --header \"Content-Type: application/json\" "
 		L"--data-binary @- --write-out \"\\n%{http_code}\" --url \"" + url + L"\"";

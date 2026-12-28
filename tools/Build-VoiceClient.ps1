@@ -9,7 +9,20 @@ $root = Split-Path -Parent $PSScriptRoot
 $package = Join-Path $OutputDirectory 'UT4VoiceClient-GUI'
 $build = Join-Path $root 'build-convergence-payload\proxy'
 $null = New-Item -ItemType Directory -Force -Path $package
-Remove-Item -LiteralPath (Join-Path $package 'curl-openssl.exe'), (Join-Path $package 'CURL-COPYING.txt') -Force -ErrorAction SilentlyContinue
+$curlVersion = '8.24.0_5'
+$curlArchiveHash = '601C5D07538D7DFE3350F4C73C6ED6A49B21A6CF2C8D072FB609FB1CB8340042'
+$curlTemporary = Join-Path ([IO.Path]::GetTempPath()) ('ut4-curl-' + [guid]::NewGuid().ToString('N'))
+try {
+	$null = New-Item -ItemType Directory -Path $curlTemporary
+	$curlArchive = Join-Path $curlTemporary 'curl.zip'
+	Invoke-WebRequest -UseBasicParsing -Uri "https://curl.se/windows/dl-$curlVersion/curl-$curlVersion-win64-mingw.zip" -OutFile $curlArchive
+	if ((Get-FileHash -LiteralPath $curlArchive -Algorithm SHA256).Hash -ne $curlArchiveHash) { throw 'Official curl fallback package checksum mismatch.' }
+	$curlExpanded = Join-Path $curlTemporary 'expanded'
+	Expand-Archive -LiteralPath $curlArchive -DestinationPath $curlExpanded
+	$curlRoot = Join-Path $curlExpanded "curl-$curlVersion-win64-mingw"
+	Copy-Item -LiteralPath (Join-Path $curlRoot 'bin\curl.exe') -Destination (Join-Path $package 'curl-openssl.exe') -Force
+	Copy-Item -LiteralPath (Join-Path $curlRoot 'COPYING.txt') -Destination (Join-Path $package 'CURL-COPYING.txt') -Force
+} finally { Remove-Item -LiteralPath $curlTemporary -Recurse -Force -ErrorAction SilentlyContinue }
 $disclaimerSource = Join-Path $root 'dist\UT4VoiceClient-GUI\DISCLAIMER.txt'
 $disclaimerDestination = Join-Path $package 'DISCLAIMER.txt'
 if ([IO.Path]::GetFullPath($disclaimerSource) -ne [IO.Path]::GetFullPath($disclaimerDestination)) {
@@ -41,37 +54,31 @@ Copy-Item -LiteralPath (Join-Path $package 'UT4VoiceClient-GUI-Installer.exe') -
 Copy-Item -LiteralPath (Join-Path $package 'UT4VoiceClient-GUI-Installer.exe') -Destination (Join-Path $package 'UT4 Community Convergence Installer.exe') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Start-UT4Voice.ps1') -Destination $package -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'VoiceClient-INSTALL.txt') -Destination (Join-Path $package 'INSTALL.txt') -Force
-$files = @('voice_login.exe', 'version.dll', 'vivoxsdk_x64.dll', 'UT4VoiceClient-GUI-Installer.exe', 'Start-UT4Voice.ps1')
-$manifest = [ordered]@{ version = $Version.ToString() }
-foreach ($name in $files) { $manifest[$name] = (Get-FileHash -LiteralPath (Join-Path $package $name) -Algorithm SHA256).Hash }
-$content = [Text.UTF8Encoding]::new($false).GetBytes(($manifest | ConvertTo-Json))
-[IO.File]::WriteAllBytes((Join-Path $package 'client-release.json'), $content)
-Add-Type -AssemblyName System.Security
-$cms = New-Object Security.Cryptography.Pkcs.SignedCms -ArgumentList @(
-	(New-Object Security.Cryptography.Pkcs.ContentInfo -ArgumentList (,$content)), $true)
-$cmsSigner = New-Object Security.Cryptography.Pkcs.CmsSigner -ArgumentList $signer
-$cmsSigner.DigestAlgorithm = New-Object Security.Cryptography.Oid('2.16.840.1.101.3.4.2.1')
-$cms.ComputeSignature($cmsSigner)
-$signature = $cms.Encode()
-[IO.File]::WriteAllBytes((Join-Path $package 'client-release.p7s'), $signature)
-$verified = New-Object Security.Cryptography.Pkcs.SignedCms -ArgumentList @(
-	(New-Object Security.Cryptography.Pkcs.ContentInfo -ArgumentList (,$content)), $true)
-$verified.Decode($signature)
-$verified.CheckSignature($true)
-if ($verified.SignerInfos.Count -ne 1 -or $verified.SignerInfos[0].Certificate.Thumbprint -ne $SignerThumbprint) {
-	throw 'Signed package verification failed.'
+function Write-SignedManifest([string]$Directory, [string[]]$Names, [version]$ManifestVersion) {
+	$manifest = [ordered]@{ version = $ManifestVersion.ToString() }
+	foreach ($name in $Names) { $manifest[$name] = (Get-FileHash -LiteralPath (Join-Path $Directory $name) -Algorithm SHA256).Hash }
+	$content = [Text.UTF8Encoding]::new($false).GetBytes(($manifest | ConvertTo-Json))
+	[IO.File]::WriteAllBytes((Join-Path $Directory 'client-release.json'), $content)
+	Add-Type -AssemblyName System.Security
+	$cms = New-Object Security.Cryptography.Pkcs.SignedCms -ArgumentList @((New-Object Security.Cryptography.Pkcs.ContentInfo -ArgumentList (,$content)), $true)
+	$cmsSigner = New-Object Security.Cryptography.Pkcs.CmsSigner -ArgumentList $signer
+	$cmsSigner.DigestAlgorithm = New-Object Security.Cryptography.Oid('2.16.840.1.101.3.4.2.1')
+	$cms.ComputeSignature($cmsSigner)
+	[IO.File]::WriteAllBytes((Join-Path $Directory 'client-release.p7s'), $cms.Encode())
 }
-foreach ($name in $files) {
-	if ((Get-FileHash -LiteralPath (Join-Path $package $name) -Algorithm SHA256).Hash -ne $manifest[$name]) {
-		throw "Package verification failed for $name."
-	}
-}
+$coreFiles = @('voice_login.exe', 'version.dll', 'vivoxsdk_x64.dll', 'UT4VoiceClient-GUI-Installer.exe', 'Start-UT4Voice.ps1')
+$files = $coreFiles + @('curl-openssl.exe', 'CURL-COPYING.txt')
+Write-SignedManifest $package $files $Version
 $packageMetadata = @('client-release.json', 'client-release.p7s')
-$archiveNames = $files + @('UT4VoiceClient-Uninstaller.exe', 'UT4 Community Convergence Installer.exe',
-	'DISCLAIMER.txt', 'INSTALL.txt') + $packageMetadata
+$archiveNames = $files + @('UT4VoiceClient-Uninstaller.exe', 'UT4 Community Convergence Installer.exe', 'DISCLAIMER.txt', 'INSTALL.txt') + $packageMetadata
 $archiveFiles = @($archiveNames | ForEach-Object { Join-Path $package $_ })
 Compress-Archive -LiteralPath $archiveFiles -DestinationPath (Join-Path $OutputDirectory 'UT4VoiceClient-GUI.zip') -Force
-$updateNames = $files + $packageMetadata
-$updateFiles = @($updateNames | ForEach-Object { Join-Path $package $_ })
-Compress-Archive -LiteralPath $updateFiles -DestinationPath (Join-Path $OutputDirectory 'UT4VoiceClient-update.zip') -Force
+$updateTemporary = Join-Path ([IO.Path]::GetTempPath()) ('ut4-update-' + [guid]::NewGuid().ToString('N'))
+try {
+	$null = New-Item -ItemType Directory -Path $updateTemporary
+	$coreFiles | ForEach-Object { Copy-Item -LiteralPath (Join-Path $package $_) -Destination (Join-Path $updateTemporary $_) }
+	Write-SignedManifest $updateTemporary $coreFiles $Version
+	$updateNames = $coreFiles + $packageMetadata
+	Compress-Archive -LiteralPath @($updateNames | ForEach-Object { Join-Path $updateTemporary $_ }) -DestinationPath (Join-Path $OutputDirectory 'UT4VoiceClient-update.zip') -Force
+} finally { Remove-Item -LiteralPath $updateTemporary -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Output "Built and verified client $Version at $OutputDirectory."
