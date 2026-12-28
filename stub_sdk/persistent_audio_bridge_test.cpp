@@ -52,6 +52,7 @@ int main() {
 		std::printf("%s: %s\n", ok ? "PASS" : "FAIL", text);
 		if (!ok) ++failures;
 	};
+	check(!bridge.muted(), "standalone bridge defaults to an open microphone until a PTT mute request arrives");
 	auto pump = [&](int milliseconds) {
 		const auto end = GetTickCount64() + milliseconds;
 		while (GetTickCount64() < end) {
