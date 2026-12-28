@@ -75,7 +75,7 @@ inline std::string secure_failure_description(DWORD flags) {
 inline bool https_request_once(const std::wstring& host, INTERNET_PORT port, const std::wstring& method,
 	const std::wstring& path, const std::string& extra_headers, const std::string& content_type,
 	const std::string& body, std::string& response, std::string& error, bool& transport_failure,
-	bool& secure_channel_failure, bool force_tls12 = true) {
+	bool& secure_channel_failure, bool force_tls12 = true, bool ignore_revocation_offline = false) {
 	transport_failure = false;
 	secure_channel_failure = false;
 	HINTERNET session = WinHttpOpen(L"UT4VoiceRelay/1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -113,6 +113,14 @@ inline bool https_request_once(const std::wstring& host, INTERNET_PORT port, con
 		WinHttpCloseHandle(connection);
 		WinHttpCloseHandle(session);
 		return false;
+	}
+	DWORD revocation_fallback_error = ERROR_SUCCESS;
+	if (ignore_revocation_offline) {
+		BOOL enabled = TRUE;
+		if (!WinHttpSetOption(request_handle, WINHTTP_OPTION_IGNORE_CERT_REVOCATION_OFFLINE,
+			&enabled, sizeof(enabled))) {
+			revocation_fallback_error = GetLastError();
+		}
 	}
 	DWORD secure_failure_flags = 0;
 	if (WinHttpSetStatusCallback(request_handle, winhttp_status_callback,
@@ -179,6 +187,8 @@ inline bool https_request_once(const std::wstring& host, INTERNET_PORT port, con
 		error = "request failed: " + std::to_string(request_error);
 		if (request_error == ERROR_WINHTTP_SECURE_FAILURE)
 			error += " (" + secure_failure_description(secure_failure_flags) + ")";
+		if (ignore_revocation_offline && revocation_fallback_error != ERROR_SUCCESS)
+			error += "; revocation-offline fallback unavailable: " + std::to_string(revocation_fallback_error);
 	}
 	WinHttpCloseHandle(request_handle);
 	WinHttpCloseHandle(connection);
@@ -201,12 +211,15 @@ inline bool https_request(const std::wstring& host, INTERNET_PORT port, const st
 		bool transport_failure = false;
 		bool secure_channel_failure = false;
 		std::string attempt_error;
-		// Only stop forcing TLS 1.2 on the very last attempt, and only once every
-		// earlier attempt failed specifically with a secure-channel error -- this
-		// is a last-resort fallback, not the default behavior.
-		bool force_tls12 = !(attempt == max_attempts - 1 && every_prior_attempt_was_secure_failure);
+		// Only change TLS behavior on the very last attempt, and only once every
+		// earlier attempt failed specifically with a secure-channel error. Besides
+		// using the OS protocol defaults, tolerate an unreachable CRL endpoint;
+		// CA trust, hostname, expiry, and positively revoked certificates remain
+		// validated by WinHTTP.
+		bool use_secure_failure_fallback = attempt == max_attempts - 1 && every_prior_attempt_was_secure_failure;
+		bool force_tls12 = !use_secure_failure_fallback;
 		bool ok = https_request_once(host, port, method, path, extra_headers, content_type, body, response,
-			attempt_error, transport_failure, secure_channel_failure, force_tls12);
+			attempt_error, transport_failure, secure_channel_failure, force_tls12, use_secure_failure_fallback);
 		every_prior_attempt_was_secure_failure = every_prior_attempt_was_secure_failure && secure_channel_failure;
 		if (ok || !transport_failure || attempt == max_attempts - 1) {
 			error = attempt_error;
