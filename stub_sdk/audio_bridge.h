@@ -138,7 +138,8 @@ public:
 	// without relying on the launch script, while a real subtype-61 request
 	// still immediately takes effect and overrides this default either way.
 	void set_muted(bool muted) { muted_.store(muted); }
-	bool muted() const { return muted_.load(); }
+	void set_voice_chat_enabled(bool enabled) { voice_chat_enabled_.store(enabled); }
+	bool muted() const { return !voice_chat_enabled_.load() || muted_.load(); }
 
 	// UT4's own "mute this player" UI (right-click a name in the scoreboard)
 	// issues vx_req_session_set_participant_mute_for_me_create (subtype 27)
@@ -575,6 +576,7 @@ private:
 	std::atomic<bool> started_{false};
 	std::atomic<bool> relay_connected_{false};
 	std::atomic<bool> audio_enabled_{false};
+	std::atomic<bool> voice_chat_enabled_{true};
 	std::atomic<bool> muted_{false};
 	mutable std::mutex participant_mutex_;
 	std::vector<std::string> muted_participants_;
