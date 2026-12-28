@@ -649,6 +649,15 @@ int launch_game(const std::wstring& game_path) {
 	size_t slash = working_directory.find_last_of(L"\\/");
 	if (slash != std::wstring::npos) working_directory.resize(slash);
 
+	// Explicitly opt this standalone launch into voice (CreateProcessW below
+	// passes nullptr for the environment block, so UT4 inherits this). The
+	// plugin now treats *both* NCP_CONVERGENCE_MODE and
+	// NCP_CONVERGENCE_SESSION_FILE being absent as disabled -- an ordinary
+	// Convergence-launcher game that never ticked voice gets exactly that.
+	// Setting MODE=session with no SESSION_FILE keeps this standalone client
+	// on its existing persistent-ticket-store path (relay/ticket_store.h).
+	SetEnvironmentVariableW(L"NCP_CONVERGENCE_MODE", L"session");
+
 	STARTUPINFOW startup{sizeof(startup)};
 	PROCESS_INFORMATION process{};
 	BOOL launched = CreateProcessW(game_path.c_str(), mutable_command.data(), nullptr, nullptr, FALSE, 0,

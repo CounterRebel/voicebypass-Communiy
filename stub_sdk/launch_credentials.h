@@ -51,7 +51,10 @@ private:
             !env(L"NCP_CONVERGENCE_SESSION_FILE", havePath, path)) {
             error = "invalid credential environment"; return;
         }
-        if (!haveMode && !havePath) { mode = Mode::legacy; return; }
+        // Both variables absent means an ordinary launch that never opted into
+        // voice (the launcher strips both for a player who hasn't ticked it) --
+        // disabled, not the old implicit legacy relay-on fallback.
+        if (!haveMode && !havePath) { mode = Mode::disabled; return; }
         if (haveMode && selected == L"disabled") { mode = Mode::disabled; return; }
         // The standalone client selects session mode to enable version.dll's
         // hooks but has no per-launch credential file. Preserve its persistent

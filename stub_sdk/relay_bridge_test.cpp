@@ -23,6 +23,13 @@ T resolve(HMODULE library, const char* name) {
 
 int main(int argc, char** argv) {
 	if (argc != 2) { std::fprintf(stderr, "Usage: relay_bridge_test <vivoxsdk_x64.dll>\n"); return 2; }
+	// Unset NCP_CONVERGENCE_MODE now means voice stays disabled; opt into the
+	// standalone client's persistent-ticket-store path explicitly, matching
+	// what voice_login.cpp now sets before launching the game.
+	if (!SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", "session")) {
+		std::fprintf(stderr, "SetEnvironmentVariable failed: %lu\n", GetLastError());
+		return 1;
+	}
 	const char* testKey = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 	if (!SetEnvironmentVariableA("VIVOX_RELAY_KEY", testKey)) {
 		std::fprintf(stderr, "SetEnvironmentVariable failed: %lu\n", GetLastError());

@@ -13,6 +13,10 @@ std::string room() { return in_match.load() ? "match" : ""; }
 
 int main() {
 	using namespace voice_relay;
+	// Unset NCP_CONVERGENCE_MODE now means voice stays disabled; opt into the
+	// standalone client's persistent-ticket-store path explicitly, matching
+	// what voice_login.cpp now sets before launching the game.
+	SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", "session");
 	secure::Key transport{}, signing{};
 	transport.fill(17);
 	signing.fill(39);

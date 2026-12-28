@@ -42,7 +42,7 @@ int main(int argc, char** argv) {
     };
     SetEnvironmentVariableW(L"NCP_CONVERGENCE_MODE", nullptr);
     SetEnvironmentVariableW(L"NCP_CONVERGENCE_SESSION_FILE", nullptr);
-    check(LaunchCredentials().mode == LaunchCredentials::Mode::legacy, "absent variables preserve standalone mode");
+    check(LaunchCredentials().mode == LaunchCredentials::Mode::disabled, "absent variables disable voice");
     SetEnvironmentVariableW(L"NCP_CONVERGENCE_SESSION_FILE", L"relative.bin");
     check(LaunchCredentials().mode == LaunchCredentials::Mode::invalid, "path without mode rejected");
     SetEnvironmentVariableW(L"NCP_CONVERGENCE_MODE", L"disabled");

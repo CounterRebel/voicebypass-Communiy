@@ -2,12 +2,17 @@ Per-launch credential contract (real-audio SDK)
 ===============================================
 The launcher can opt in using inherited process environment variables; no
 credentials are passed on the command line or in the environment. If both
-NCP_CONVERGENCE_MODE and NCP_CONVERGENCE_SESSION_FILE are absent, standalone
-behavior remains unchanged, including its legacy cached ticket/key renewal.
-MODE=disabled suppresses the relay and audio regardless of a stale file path
-or legacy credentials. MODE=session with no SESSION_FILE is also standalone
-mode: the standalone client uses that mode to enable version.dll hooks but has
-no per-launch credential file, so it must retain its cached account ticket.
+NCP_CONVERGENCE_MODE and NCP_CONVERGENCE_SESSION_FILE are absent, voice is
+disabled: no connect, no capture, no playback. This is what an ordinary
+launch gets once both variables are stripped for a player who hasn't opted
+in. The standalone client (voice_login.exe) explicitly sets MODE=session
+with no SESSION_FILE before launching UT4 to keep using its legacy cached
+ticket/key renewal; that explicit session-with-no-path combination is the
+only way to reach the old implicit standalone behavior now. MODE=disabled
+suppresses the relay and audio regardless of a stale file path or legacy
+credentials. MODE=session with no SESSION_FILE is also standalone mode: the
+standalone client uses that mode to enable version.dll hooks but has no
+per-launch credential file, so it must retain its cached account ticket.
 When SESSION_FILE is supplied, it must be a nonempty absolute Unicode Windows
 path. A path without a mode, unknown mode, empty, unreadable, corrupt, invalid
 or expired supplied file disables voice with no legacy fallback. SDK
