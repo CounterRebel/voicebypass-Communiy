@@ -61,15 +61,25 @@ int main() {
 	bool ok = pump(1500);
 	check(ok && bridge.relay_connected() && server.connection_count() == 1 && !bridge.active(),
 		"menu establishes one authenticated relay connection without opening audio");
+	check(bridge.force_open_mic() && !bridge.muted(),
+		"outside a match the microphone is forced open");
+	bridge.set_muted(true);
+	check(!bridge.muted(), "outside-game force-open overrides the checkbox mute state");
 	peerStarted = peer.start("127.0.0.1", server.port(), bytes, GetTickCount64(), error) && peer.set_room("match", error);
 	ok = ok && peerStarted && pump(1500) && peer.in_desired_room();
 	in_match.store(true);
 	ok = ok && pump(1500);
 	check(ok && bridge.relay_connected() && server.connection_count() == 2,
 		"entering a match does not create another relay connection and keeps tracking audio enabled");
+	check(!bridge.force_open_mic() && bridge.muted(),
+		"entering a match disables force-open and honors the Voice Chat checkbox");
+	bridge.set_muted(false);
+	check(!bridge.muted(), "in-game unmute re-enables capture");
 	in_match.store(false);
 	bridge.set_audio_enabled(false);
 	ok = ok && pump(1000);
+	check(bridge.force_open_mic() && !bridge.muted(),
+		"leaving a match restores force-open microphone behavior");
 	check(ok && departure && bridge.relay_connected() && server.connection_count() == 2 && !bridge.active(),
 		"leaving the match notifies peers, closes audio and keeps the relay connection");
 	peer.stop();

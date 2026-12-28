@@ -32,8 +32,9 @@ several critical usability fixes:
 
 - The replacement `vivoxsdk_x64.dll` builds and loads in the UT4 Vivox plugin
   path.
-- Push-to-talk behavior has been corrected so the mic is not forced open and the
-  client honors the actual PTT state.
+- Microphone behavior follows the game lifecycle: outside a tracked match the
+  standalone client keeps capture open, while in a match the Voice Chat checkbox
+  and PTT state control capture.
 - Match-room and team-color routing uses the trusted observer roster when the
   operator enables it, and fails closed when that roster is absent or stale.
   Legacy client-declared routing remains limited to the test-only compatibility path.

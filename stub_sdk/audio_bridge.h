@@ -89,6 +89,9 @@ public:
 		if (!credentials_enabled()) return;
 		channel_.clear();
 		tracking_room_ = true;
+		// Outside a tracked match the standalone client keeps capture open. Once
+		// a room appears, the Voice Chat checkbox and PTT request become the gate.
+		force_open_mic_.store(true);
 		// Tracking mode follows the live match room directly. Spectators do not
 		// always receive Vivox's session-add callback, so waiting for that event
 		// would leave their microphone permanently disabled.
@@ -127,7 +130,9 @@ public:
 	// state differs from its last-sent one, so this flag should not be
 	// clobbered by a session transition it never asked to be told about).
 	void set_muted(bool muted) { muted_.store(muted); }
-	bool muted() const { return muted_.load(); }
+	bool muted() const { return !force_open_mic_.load() && muted_.load(); }
+	void set_force_open_mic(bool enabled) { force_open_mic_.store(enabled); }
+	bool force_open_mic() const { return force_open_mic_.load(); }
 
 	// UT4's own "mute this player" UI (right-click a name in the scoreboard)
 	// issues vx_req_session_set_participant_mute_for_me_create (subtype 27)
@@ -269,6 +274,7 @@ private:
 				nextTicketReload = now + 5000;
 			}
 			const std::string desired = audio_enabled_.load() ? (tracking_room_ ? room_hook() : channel_) : std::string();
+			if (tracking_room_) force_open_mic_.store(desired.empty());
 			if (!relay.set_room(desired, error)) {
 				if (log_hook) log_hook(("relay: invalid match room: " + error).c_str());
 				Sleep(100);
@@ -370,7 +376,7 @@ private:
 						squareSum += normalized * normalized;
 					}
 					double energy = squareSum > 0.0 ? std::sqrt(squareSum / samples.size()) : 0.0;
-					bool activeNow = !muted_.load() && energy >= speakingThreshold;
+					bool activeNow = !muted() && energy >= speakingThreshold;
 					if (activeNow) {
 						quietCaptureEvents = 0;
 						if (!speaking) {
@@ -386,7 +392,7 @@ private:
 						std::string msg = "audio-bridge: capture-tick #" + std::to_string(captureEvents) +
 							" samples=" + std::to_string(samples.size()) +
 							" totalSamples=" + std::to_string(samplesCaptured) +
-							" muted=" + std::to_string(muted_.load() ? 1 : 0) +
+							" muted=" + std::to_string(muted() ? 1 : 0) +
 							" speaking=" + std::to_string(speaking ? 1 : 0) +
 							" energy=" + std::to_string(energy) +
 							" packetsSent=" + std::to_string(packetsSent);
@@ -398,7 +404,7 @@ private:
 				// and the accumulator's frame boundary tracking never fall
 				// behind, but never encode or send while muted -- this is
 				// the actual push-to-talk gate.
-				if (muted_.load()) {
+				if (muted()) {
 					std::vector<std::int16_t> discard;
 					while (accumulator.frame_count() > 0) {
 						if (!accumulator.pop(discard, error)) break;
@@ -559,6 +565,7 @@ private:
 	std::atomic<bool> relay_connected_{false};
 	std::atomic<bool> audio_enabled_{false};
 	std::atomic<bool> muted_{true};
+	std::atomic<bool> force_open_mic_{false};
 	mutable std::mutex participant_mutex_;
 	std::vector<std::string> muted_participants_;
 
