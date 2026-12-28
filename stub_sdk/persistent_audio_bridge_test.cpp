@@ -13,7 +13,13 @@ std::string room() { return in_match.load() ? "match" : ""; }
 
 int main() {
 	using namespace voice_relay;
-	SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", "legacy");
+	// Same mode the standalone voice client's Start-UT4Voice.ps1 sets to
+	// enable version.dll's hooks. It deliberately never writes
+	// NCP_CONVERGENCE_SESSION_FILE (that is only the isolated launcher's
+	// job), so this exercises the persistent, account-bound TicketStore path
+	// rather than the isolated per-launch session file path.
+	SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", "session");
+	SetEnvironmentVariableW(L"NCP_CONVERGENCE_SESSION_FILE", nullptr);
 	secure::Key transport{}, signing{};
 	transport.fill(17);
 	signing.fill(39);
@@ -46,6 +52,11 @@ int main() {
 		std::printf("%s: %s\n", ok ? "PASS" : "FAIL", text);
 		if (!ok) ++failures;
 	};
+	check(!bridge.muted(), "standalone bridge defaults to an open microphone until a PTT mute request arrives");
+	bridge.set_voice_chat_enabled(false);
+	check(!bridge.voice_chat_enabled() && bridge.muted(), "disabling Voice Chat mutes capture and playback");
+	bridge.set_voice_chat_enabled(true);
+	check(bridge.voice_chat_enabled() && !bridge.muted(), "enabling Voice Chat restores capture and playback without a PTT transition");
 	auto pump = [&](int milliseconds) {
 		const auto end = GetTickCount64() + milliseconds;
 		while (GetTickCount64() < end) {
@@ -100,5 +111,6 @@ int main() {
 	if (!TicketStore::clear() || !TicketStore::clear(secure::enrolled_key_path())) {
 		std::fprintf(stderr, "could not remove test credentials\n"); ++failures;
 	}
+	SetEnvironmentVariableA("NCP_CONVERGENCE_MODE", nullptr);
 	return failures ? 1 : 0;
 }

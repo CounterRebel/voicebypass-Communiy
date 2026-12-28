@@ -129,8 +129,21 @@ public:
 	// the plugin only issues a subtype-61 request when the requested mute
 	// state differs from its last-sent one, so this flag should not be
 	// clobbered by a session transition it never asked to be told about).
+	//
+	// Default starts unmuted (see muted_ below): a live-traced playthrough
+	// showed the plugin can go an entire match without ever issuing a
+	// subtype-61 request at all, not just skipping a later unmute. If this
+	// mirror defaulted to muted, a player whose PTT binding/mode never
+	// triggers that request would be permanently and silently voiceless
+	// with no way to self-unmute. This previously required a separate
+	// VIVOX_FORCE_OPEN_MIC launch-script override (removed in fafb3c2); it
+	// is restored here as the bridge's own default so every install gets it
+	// without relying on the launch script, while a real subtype-61 request
+	// still immediately takes effect and overrides this default either way.
 	void set_muted(bool muted) { muted_.store(muted); }
-	bool muted() const { return !force_open_mic_.load() && muted_.load(); }
+	void set_voice_chat_enabled(bool enabled) { voice_chat_enabled_.store(enabled); }
+	bool voice_chat_enabled() const { return voice_chat_enabled_.load(); }
+	bool muted() const { return !force_open_mic_.load() && (!voice_chat_enabled() || muted_.load()); }
 	void set_force_open_mic(bool enabled) { force_open_mic_.store(enabled); }
 	bool force_open_mic() const { return force_open_mic_.load(); }
 
@@ -215,8 +228,14 @@ private:
 			~ComGuard() { if (owned) CoUninitialize(); }
 		} comGuard{comInitialized};
 		if (!comInitialized && log_hook) log_hook("audio-bridge: COM initialization failed; relay remains available");
+		// Session mode only means "use the isolated per-launch credential
+		// file" when the launcher actually wrote one. The standalone voice
+		// client sets NCP_CONVERGENCE_MODE=session (to enable version.dll's
+		// hooks) without ever writing NCP_CONVERGENCE_SESSION_FILE, so it
+		// must keep using its own persistent account-bound ticket instead of
+		// failing closed forever waiting on a file that will never exist.
 		const bool isolated_session = voice_relay::SessionCredentials::mode() ==
-			voice_relay::SessionCredentials::Mode::session;
+			voice_relay::SessionCredentials::Mode::session && voice_relay::SessionCredentials::has_session_file();
 		std::uint64_t nextTicketAttempt = 0;
 		std::uint64_t nextTicketReload = 0;
 		std::uint64_t nextAudioAttempt = 0;
@@ -462,6 +481,10 @@ private:
 						if (log_hook) log_hook(("audio-bridge: receiver.render FAILED: " + renderError).c_str());
 						break;
 					}
+					if (!voice_chat_enabled()) {
+						available -= voice_audio::samples_per_frame;
+						continue;
+					}
 					if (!render.write(pcm, renderError)) {
 						if (log_hook) log_hook(("audio-bridge: render.write FAILED: " + renderError).c_str());
 						break;
@@ -534,8 +557,9 @@ private:
 						remoteColor, remoteName.c_str());
 					// UT4's per-player mute silences playback only, not the
 					// speaking indicator -- the icon still reflects reality for
-					// everyone else, only this client stops hearing them.
-					skipPlayback = is_participant_muted(remoteName, remoteId);
+					// everyone else, only this client stops hearing them. The global
+					// Voice Chat checkbox also suppresses every incoming player.
+					skipPlayback = !voice_chat_enabled() || is_participant_muted(remoteName, remoteId);
 				} else if (event.kind == voice_relay::SessionEvent::Kind::sender_departed && remote_activity_hook) {
 					remote_activity_hook(event.sender, false, 0.0, 0xFF, "");
 				}
@@ -564,7 +588,8 @@ private:
 	std::atomic<bool> started_{false};
 	std::atomic<bool> relay_connected_{false};
 	std::atomic<bool> audio_enabled_{false};
-	std::atomic<bool> muted_{true};
+	std::atomic<bool> voice_chat_enabled_{true};
+	std::atomic<bool> muted_{false};
 	std::atomic<bool> force_open_mic_{false};
 	mutable std::mutex participant_mutex_;
 	std::vector<std::string> muted_participants_;

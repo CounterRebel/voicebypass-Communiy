@@ -29,9 +29,10 @@
 // Run with:
 //   voice_login.exe
 //
-// VIVOX_TICKET_HOST must be set explicitly for this legacy standalone helper.
-// The community launcher instead receives the HTTPS service URL from its signed
-// manifest entry and does not use this helper's environment configuration.
+// The ticket service defaults to the owned HTTPS endpoint. A legacy
+// VIVOX_TICKET_HOST override is accepted only for that exact hostname; known
+// sslip.io/IP overrides are repaired to the owned hostname before enrollment.
+// VIVOX_RELAY_HOST and VIVOX_RELAY_PORT remain separate voice transport settings.
 //
 // winsock2.h must come before anything that pulls in windows.h (winhttp
 // headers), same reason as ticket_service/main.cpp.
@@ -47,6 +48,7 @@
 #include "../stub_sdk/connection_config.h"
 #include <windows.h>
 #include <winhttp.h>
+#include <wininet.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -55,6 +57,7 @@
 #include <vector>
 
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "wininet.lib")
 
 namespace {
 
@@ -76,6 +79,35 @@ unsigned short env_port_or(const char* name, unsigned short fallback) {
 	return static_cast<unsigned short>(value);
 }
 
+constexpr char ticket_service_host[] = "voice.ut4convergence.com";
+
+bool resolve_ticket_service(std::wstring& host, unsigned short& port, std::string& error) {
+	const std::string configured = env_or("VIVOX_TICKET_HOST", ticket_service_host);
+	std::string normalized = configured;
+	std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char c) {
+		return static_cast<char>(std::tolower(c));
+	});
+	const std::string sslip_suffix = ".sslip.io";
+	const bool stale_sslip = normalized.size() > sslip_suffix.size() &&
+		normalized.compare(normalized.size() - sslip_suffix.size(), sslip_suffix.size(), sslip_suffix) == 0;
+	const bool stale_ip = std::all_of(normalized.begin(), normalized.end(), [](unsigned char c) {
+		return (c >= '0' && c <= '9') || c == '.';
+	});
+	const bool stale_override = stale_sslip || stale_ip;
+	if (_stricmp(configured.c_str(), ticket_service_host) != 0 && !stale_override) {
+		error = "VIVOX_TICKET_HOST must be voice.ut4convergence.com";
+		return false;
+	}
+	if (stale_override) SetEnvironmentVariableA("VIVOX_TICKET_HOST", ticket_service_host);
+	host = widen(ticket_service_host);
+	port = env_port_or("VIVOX_TICKET_PORT", 443);
+	if (port != 443) {
+		error = "VIVOX_TICKET_PORT must be 443 for voice.ut4convergence.com";
+		return false;
+	}
+	return true;
+}
+
 bool parse_account_id(const std::wstring& text, voice_relay::AccountId& account) {
 	if (text.size() != account.size() * 2) return false;
 	for (std::size_t i = 0; i < account.size(); ++i) {
@@ -90,12 +122,33 @@ bool parse_account_id(const std::wstring& text, voice_relay::AccountId& account)
 	return true;
 }
 
+constexpr char relay_host[] = "45.66.136.15";
+
+bool normalize_relay_host(std::string& host, std::string& error) {
+	std::string normalized = host;
+	std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char c) {
+		return static_cast<char>(std::tolower(c));
+	});
+	const std::string sslip_suffix = ".sslip.io";
+	const bool stale_sslip = normalized.size() > sslip_suffix.size() &&
+		normalized.compare(normalized.size() - sslip_suffix.size(), sslip_suffix.size(), sslip_suffix) == 0;
+	const bool numeric_ip = !normalized.empty() && std::all_of(normalized.begin(), normalized.end(), [](unsigned char c) {
+		return (c >= '0' && c <= '9') || c == '.';
+	});
+	if (_stricmp(host.c_str(), relay_host) != 0 && !stale_sslip && !numeric_ip) {
+		error = "VIVOX_RELAY_HOST must be 45.66.136.15";
+		return false;
+	}
+	if (stale_sslip || numeric_ip) host = relay_host;
+	return true;
+}
+
 bool resolve_presence_relay(stub_sdk::ConnectionConfig& config, std::string& error) {
-	config.host = env_or("VIVOX_RELAY_HOST", "45.66.136.15");
+	config.host = env_or("VIVOX_RELAY_HOST", relay_host);
 	config.port = env_port_or("VIVOX_RELAY_PORT", 52020);
 	std::wstring path;
-	return stub_sdk::connection_config_path(path, error) &&
-		stub_sdk::read_connection_config(path, config, error);
+	if (!stub_sdk::connection_config_path(path, error) || !stub_sdk::read_connection_config(path, config, error)) return false;
+	return normalize_relay_host(config.host, error);
 }
 
 bool ensure_relay_config(std::string& error) {
@@ -109,13 +162,21 @@ bool ensure_relay_config(std::string& error) {
 	DWORD attributes = GetFileAttributesW(path.c_str());
 	if (attributes != INVALID_FILE_ATTRIBUTES) {
 		stub_sdk::ConnectionConfig existing;
-		return stub_sdk::read_connection_config(path, existing, error);
+		if (!stub_sdk::read_connection_config(path, existing, error) || !normalize_relay_host(existing.host, error)) return false;
+		if (existing.host != env_or("VIVOX_RELAY_HOST", relay_host)) {
+			const std::wstring host = widen(existing.host);
+			if (!WritePrivateProfileStringW(L"Connection", L"relay_host", host.c_str(), path.c_str())) {
+				error = "could not repair the per-user voice relay configuration";
+				return false;
+			}
+		}
+		return true;
 	}
 	if (GetLastError() != ERROR_FILE_NOT_FOUND) {
 		error = "could not inspect the per-user voice configuration";
 		return false;
 	}
-	const std::string host = env_or("VIVOX_RELAY_HOST", "45.66.136.15");
+	const std::string host = env_or("VIVOX_RELAY_HOST", relay_host);
 	if (host.empty() || host.size() >= 255 || !std::all_of(host.begin(), host.end(), [](unsigned char c) {
 		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
 			(c >= '0' && c <= '9') || c == '.' || c == '-';
@@ -131,12 +192,14 @@ bool ensure_relay_config(std::string& error) {
 		error = "invalid legacy relay port; correct VIVOX_RELAY_PORT before installing";
 		return false;
 	}
+	std::string normalized_host = host;
+	if (!normalize_relay_host(normalized_host, error)) return false;
 	wchar_t temporary[MAX_PATH]{};
 	if (!GetTempFileNameW(directory.c_str(), L"vbc", 0, temporary)) {
 		error = "could not stage the per-user voice configuration";
 		return false;
 	}
-	const std::string contents = "[Connection]\r\nrelay_host=" + host + "\r\nrelay_port=" + port + "\r\n";
+	const std::string contents = "[Connection]\r\nrelay_host=" + normalized_host + "\r\nrelay_port=" + port + "\r\n";
 	HANDLE file = CreateFileW(temporary, GENERIC_WRITE, 0, nullptr, TRUNCATE_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	DWORD written = 0;
 	bool saved = file != INVALID_HANDLE_VALUE && WriteFile(file, contents.data(), static_cast<DWORD>(contents.size()), &written, nullptr) &&
@@ -754,12 +817,271 @@ bool refresh_login(const std::wstring& master_host, const std::string& basic_aut
 	return saved;
 }
 
+bool valid_curl_https_host(const std::wstring& host) {
+	if (host.empty()) return false;
+	for (wchar_t ch : host) {
+		if (!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
+			(ch >= L'0' && ch <= L'9') || ch == L'.' || ch == L'-')) return false;
+	}
+	return true;
+}
+
+bool parse_curl_https_response(const std::string& output, std::string& response, std::string& error) {
+	const std::size_t marker = output.rfind('\n');
+	if (marker == std::string::npos) {
+		error = "curl enrollment fallback returned no HTTP status";
+		return false;
+	}
+	std::string status = output.substr(marker + 1);
+	if (!status.empty() && status.back() == '\r') status.pop_back();
+	if (status.size() != 3 || !std::all_of(status.begin(), status.end(),
+		[](unsigned char ch) { return ch >= '0' && ch <= '9'; })) {
+		error = "curl enrollment fallback returned an invalid HTTP status";
+		return false;
+	}
+	response = output.substr(0, marker);
+	const unsigned long status_code = std::strtoul(status.c_str(), nullptr, 10);
+	if (status_code != 200) {
+		error = "server returned HTTP " + std::to_string(status_code);
+		return false;
+	}
+	return true;
+}
+
+bool wininet_https_post(const std::wstring& host, unsigned short port, const std::wstring& path,
+	const std::string& body, std::string& response, std::string& error, bool& transport_failure) {
+	transport_failure = true;
+	if (!valid_curl_https_host(host) || path != L"/enroll") {
+		error = "WinINet enrollment fallback rejected the service URL";
+		return false;
+	}
+	HINTERNET session = InternetOpenW(L"UT4VoiceRelay/1", INTERNET_OPEN_TYPE_DIRECT,
+		nullptr, nullptr, 0);
+	if (!session) {
+		error = "WinINet InternetOpen failed: " + std::to_string(GetLastError());
+		return false;
+	}
+	DWORD timeout = 30000;
+	InternetSetOptionW(session, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
+	InternetSetOptionW(session, INTERNET_OPTION_SEND_TIMEOUT, &timeout, sizeof(timeout));
+	InternetSetOptionW(session, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
+	HINTERNET connection = InternetConnectW(session, host.c_str(), port, nullptr, nullptr,
+		INTERNET_SERVICE_HTTP, 0, 0);
+	if (!connection) {
+		error = "WinINet InternetConnect failed: " + std::to_string(GetLastError());
+		InternetCloseHandle(session);
+		return false;
+	}
+	const wchar_t* accept_types[] = {L"application/json", nullptr};
+	HINTERNET request = HttpOpenRequestW(connection, L"POST", path.c_str(), nullptr, nullptr, accept_types,
+		INTERNET_FLAG_SECURE | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI, 0);
+	if (!request) {
+		error = "WinINet HttpOpenRequest failed: " + std::to_string(GetLastError());
+		InternetCloseHandle(connection);
+		InternetCloseHandle(session);
+		return false;
+	}
+	const wchar_t headers[] = L"Content-Type: application/json\r\n";
+	bool ok = HttpSendRequestW(request, headers, static_cast<DWORD>(std::size(headers) - 1),
+		body.empty() ? nullptr : const_cast<char*>(body.data()), static_cast<DWORD>(body.size())) != FALSE;
+	if (!ok) {
+		error = "WinINet enrollment request failed: " + std::to_string(GetLastError());
+		InternetCloseHandle(request);
+		InternetCloseHandle(connection);
+		InternetCloseHandle(session);
+		return false;
+	}
+	transport_failure = false;
+	DWORD status_code = 0;
+	DWORD status_size = sizeof(status_code);
+	if (!HttpQueryInfoW(request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status_code,
+		&status_size, nullptr)) {
+		error = "WinINet could not read the HTTP status: " + std::to_string(GetLastError());
+		InternetCloseHandle(request);
+		InternetCloseHandle(connection);
+		InternetCloseHandle(session);
+		return false;
+	}
+	response.clear();
+	char buffer[4096];
+	for (;;) {
+		DWORD read = 0;
+		if (!InternetReadFile(request, buffer, sizeof(buffer), &read)) {
+			error = "WinINet could not read the response: " + std::to_string(GetLastError());
+			InternetCloseHandle(request);
+			InternetCloseHandle(connection);
+			InternetCloseHandle(session);
+			return false;
+		}
+		if (read == 0) break;
+		if (response.size() + read > 65536) {
+			error = "WinINet enrollment response too large";
+			InternetCloseHandle(request);
+			InternetCloseHandle(connection);
+			InternetCloseHandle(session);
+			return false;
+		}
+		response.append(buffer, read);
+	}
+	InternetCloseHandle(request);
+	InternetCloseHandle(connection);
+	InternetCloseHandle(session);
+	if (status_code != 200) {
+		error = "server returned HTTP " + std::to_string(status_code);
+		return false;
+	}
+	return true;
+}
+
+bool module_sibling_path(const std::wstring& name, std::wstring& path) {
+	std::vector<wchar_t> module(32768);
+	const DWORD length = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
+	if (length == 0 || length >= module.size()) return false;
+	path.assign(module.data(), length);
+	const std::size_t slash = path.find_last_of(L"\\/");
+	if (slash == std::wstring::npos) return false;
+	path.resize(slash + 1);
+	path += name;
+	return true;
+}
+
+bool curl_https_post(const std::wstring& host, unsigned short port, const std::wstring& path,
+	const std::string& body, std::string& response, std::string& error) {
+	if (!valid_curl_https_host(host) || path != L"/enroll") {
+		error = "curl enrollment fallback rejected the service URL";
+		return false;
+	}
+	std::wstring curl_path;
+	const bool bundled = module_sibling_path(L"curl-openssl.exe", curl_path) &&
+		GetFileAttributesW(curl_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+	if (!bundled) {
+		wchar_t system_directory[MAX_PATH]{};
+		const UINT system_length = GetSystemDirectoryW(system_directory, MAX_PATH);
+		if (system_length == 0 || system_length >= MAX_PATH) {
+			error = "could not resolve the Windows HTTPS fallback executable";
+			return false;
+		}
+		curl_path = std::wstring(system_directory, system_length) + L"\\curl.exe";
+		if (GetFileAttributesW(curl_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+			error = "the HTTPS fallback executable is unavailable";
+			return false;
+		}
+	}
+
+	SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, TRUE};
+	HANDLE input_read = nullptr, input_write = nullptr, output_read = nullptr, output_write = nullptr;
+	if (!CreatePipe(&input_read, &input_write, &attributes, 0) ||
+		!CreatePipe(&output_read, &output_write, &attributes, 0)) {
+		if (input_read) CloseHandle(input_read);
+		if (input_write) CloseHandle(input_write);
+		if (output_read) CloseHandle(output_read);
+		if (output_write) CloseHandle(output_write);
+		error = "could not create curl enrollment pipes";
+		return false;
+	}
+	if (!SetHandleInformation(input_write, HANDLE_FLAG_INHERIT, 0) ||
+		!SetHandleInformation(output_read, HANDLE_FLAG_INHERIT, 0)) {
+		CloseHandle(input_read);
+		CloseHandle(input_write);
+		CloseHandle(output_read);
+		CloseHandle(output_write);
+		error = "could not secure curl enrollment pipes";
+		return false;
+	}
+
+	std::wstring url = L"https://" + host;
+	if (port != INTERNET_DEFAULT_HTTPS_PORT) url += L":" + std::to_wstring(port);
+	url += path;
+	std::wstring command = bundled ? L"curl-openssl.exe" : L"curl.exe";
+	if (bundled) command += L" --http1.1 --tlsv1.2 --tls-max 1.2";
+	command += L" --proto =https --silent --show-error --ssl-revoke-best-effort "
+		L"--connect-timeout 10 --max-time 30 --request POST --header \"Content-Type: application/json\" "
+		L"--data-binary @- --write-out \"\\n%{http_code}\" --url \"" + url + L"\"";
+	std::vector<wchar_t> command_buffer(command.begin(), command.end());
+	command_buffer.push_back(L'\0');
+	STARTUPINFOW startup{sizeof(startup)};
+	startup.dwFlags = STARTF_USESTDHANDLES;
+	startup.hStdInput = input_read;
+	startup.hStdOutput = output_write;
+	startup.hStdError = output_write;
+	PROCESS_INFORMATION process{};
+	const BOOL started = CreateProcessW(curl_path.data(), command_buffer.data(), nullptr, nullptr, TRUE,
+		CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process);
+	CloseHandle(input_read);
+	CloseHandle(output_write);
+	if (!started) {
+		CloseHandle(input_write);
+		CloseHandle(output_read);
+		error = "could not start curl.exe: " + std::to_string(GetLastError());
+		return false;
+	}
+
+	DWORD written = 0;
+	const bool body_sent = body.empty() ||
+		(WriteFile(input_write, body.data(), static_cast<DWORD>(body.size()), &written, nullptr) && written == body.size());
+	CloseHandle(input_write);
+	std::string output;
+	char buffer[4096];
+	DWORD read = 0;
+	bool bounded = true;
+	while (ReadFile(output_read, buffer, sizeof(buffer), &read, nullptr) && read > 0) {
+		if (output.size() + read > 65536) {
+			bounded = false;
+			TerminateProcess(process.hProcess, 1);
+			break;
+		}
+		output.append(buffer, read);
+	}
+	CloseHandle(output_read);
+	const DWORD wait_result = WaitForSingleObject(process.hProcess, 5000);
+	DWORD exit_code = 1;
+	if (wait_result == WAIT_OBJECT_0) GetExitCodeProcess(process.hProcess, &exit_code);
+	else TerminateProcess(process.hProcess, 1);
+	CloseHandle(process.hProcess);
+	CloseHandle(process.hThread);
+	if (!body_sent) {
+		error = "could not send the enrollment body to curl.exe";
+		return false;
+	}
+	if (!bounded) {
+		error = "curl enrollment response too large";
+		return false;
+	}
+	if (wait_result != WAIT_OBJECT_0 || exit_code != 0) {
+		const std::size_t detail_start = output.size() > 512 ? output.size() - 512 : 0;
+		error = "curl enrollment fallback failed (exit " + std::to_string(exit_code) + "): " + output.substr(detail_start);
+		return false;
+	}
+	return parse_curl_https_response(output, response, error);
+}
+
 bool enroll_ticket(const std::wstring& ticket_host, unsigned short ticket_port, const std::string& exchange_code,
 	std::vector<std::uint8_t>& ticket_bytes, voice_relay::secure::Key& relay_key, std::string& error) {
 	std::string request_body = ticket_service::json_object_single_field("exchange_code", exchange_code);
 	std::string response;
-	if (!ticket_service::https_post(ticket_host, ticket_port, L"/enroll", std::string(), "application/json",
-			request_body, response, error)) {
+	bool requested = ticket_service::https_post(ticket_host, ticket_port, L"/enroll", std::string(), "application/json",
+		request_body, response, error);
+	if (!requested && error.find("request failed: 12175") != std::string::npos) {
+		const std::string winhttp_error = error;
+		std::string wininet_error;
+		bool wininet_transport_failure = false;
+		response.clear();
+		requested = wininet_https_post(ticket_host, ticket_port, L"/enroll", request_body, response,
+			wininet_error, wininet_transport_failure);
+		if (requested) {
+			error.clear();
+		} else if (wininet_transport_failure) {
+			std::string curl_error;
+			response.clear();
+			requested = curl_https_post(ticket_host, ticket_port, L"/enroll", request_body, response, curl_error);
+			if (requested) error.clear();
+			else error = winhttp_error + "; " + wininet_error + "; " + curl_error;
+		} else {
+			error = wininet_error;
+		}
+	}
+	if (!request_body.empty()) SecureZeroMemory(request_body.data(), request_body.size());
+	if (!requested) {
 		std::string api_error;
 		if (ticket_service::json_string_field(response, "error", api_error) && api_error == "convergence_banned")
 			error = "account is banned from Convergence voice";
@@ -789,13 +1111,9 @@ bool enroll_ticket(const std::wstring& ticket_host, unsigned short ticket_port, 
 }
 
 bool renew_voice_ticket(const std::wstring& master_host, const std::string& access_token, std::string& error) {
-	const std::string ticket_host_text = env_or("VIVOX_TICKET_HOST", std::string());
-	if (ticket_host_text.empty()) {
-		error = "VIVOX_TICKET_HOST is required for standalone voice enrollment";
-		return false;
-	}
-	const std::wstring ticket_host = widen(ticket_host_text);
-	const unsigned short ticket_port = env_port_or("VIVOX_TICKET_PORT", 443);
+	std::wstring ticket_host;
+	unsigned short ticket_port = 0;
+	if (!resolve_ticket_service(ticket_host, ticket_port, error)) return false;
 	std::string enroll_code;
 	if (!mint_exchange_code(master_host, access_token, enroll_code, error)) {
 		error = "could not obtain the voice enrollment code: " + error;

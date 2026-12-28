@@ -10,6 +10,7 @@
 #include <deque>
 #include <initializer_list>
 #include <iterator>
+#include <algorithm>
 #include <mutex>
 #include <new>
 #include <string>
@@ -247,6 +248,45 @@ std::wstring findUt4LogPath() {
 	return std::wstring();
 }
 
+std::wstring findUt4SettingsPath() {
+	wchar_t profile[MAX_PATH]{};
+	DWORD len = GetEnvironmentVariableW(L"USERPROFILE", profile, static_cast<DWORD>(std::size(profile)));
+	if (len == 0 || len >= std::size(profile)) return std::wstring();
+	const wchar_t* suffix = L"\\Documents\\UnrealTournament\\Saved\\Config\\WindowsNoEditor\\GameUserSettings.ini";
+	std::wstring candidate = std::wstring(profile) + suffix;
+	if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) return candidate;
+	candidate = std::wstring(profile) + L"\\OneDrive" + suffix;
+	if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) return candidate;
+	return std::wstring();
+}
+
+bool readVoiceChatEnabled(bool& enabled) {
+	const std::wstring path = findUt4SettingsPath();
+	if (path.empty()) return false;
+	HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) return false;
+	LARGE_INTEGER size{};
+	bool result = false;
+	if (GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart <= 1024 * 1024) {
+		std::string content(static_cast<size_t>(size.QuadPart), '\0');
+		DWORD readBytes = 0;
+		if (ReadFile(file, content.data(), static_cast<DWORD>(content.size()), &readBytes, nullptr)) {
+			content.resize(readBytes);
+			const std::string key = "bVoiceChatEnabled=";
+			const size_t pos = content.find(key);
+			if (pos != std::string::npos) {
+				const size_t value = pos + key.size();
+				if (content.compare(value, 4, "True") == 0) { enabled = true; result = true; }
+				else if (content.compare(value, 5, "False") == 0) { enabled = false; result = true; }
+			}
+		}
+	}
+	CloseHandle(file);
+	return result;
+}
+
 // Scans one freshly-read chunk of the log for both the local player's party
 // id and name-reporting lines, updating g_live_display_name only when a name
 // line's id matches the most recently observed own-party id (or when no id
@@ -331,13 +371,22 @@ void scanLogChunkForName(const std::string& chunk) {
 
 DWORD WINAPI logTailThreadProc(LPVOID) {
 	std::wstring path = findUt4LogPath();
-	if (path.empty()) {
-		stubTracef("logTailThread: UnrealTournament.log not found, live name disabled");
-		return 0;
-	}
+	if (path.empty()) stubTracef("logTailThread: UnrealTournament.log not found, live name disabled");
 	LARGE_INTEGER lastPos{};
+	bool lastVoiceChatEnabled = true;
 	for (;;) {
-		HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
+		bool voiceChatEnabled = true;
+		if (readVoiceChatEnabled(voiceChatEnabled) && voiceChatEnabled != lastVoiceChatEnabled) {
+			g_audio_bridge.set_voice_chat_enabled(voiceChatEnabled);
+			// UT4 tears down the native session when the checkbox is cleared,
+			// which also stops our pump through the subtype-2 callback. Restore
+			// audio_enabled on the checked transition so voice can resume without
+			// requiring a game restart.
+			g_audio_bridge.set_audio_enabled(voiceChatEnabled);
+			lastVoiceChatEnabled = voiceChatEnabled;
+			stubTracef("audio-bridge: Voice Chat checkbox enabled=%d", voiceChatEnabled ? 1 : 0);
+		}
+		HANDLE file = path.empty() ? INVALID_HANDLE_VALUE : CreateFileW(path.c_str(), GENERIC_READ,
 			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
 			nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (file != INVALID_HANDLE_VALUE) {

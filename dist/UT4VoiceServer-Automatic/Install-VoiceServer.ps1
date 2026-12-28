@@ -57,9 +57,12 @@ $caddyfile = @"
 }
 $hostName {
 	tls {
+		key_type rsa2048
 		issuer acme {
 			disable_http_challenge
 		}
+		protocols tls1.2 tls1.3
+		ciphers TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA
 	}
 	reverse_proxy 127.0.0.1:8743
 }

@@ -89,19 +89,44 @@ int main() {
 		return 1;
 	}
 	std::string error;
+	std::string curl_response;
+	check(valid_curl_https_host(L"voice.ut4convergence.com") &&
+		!valid_curl_https_host(L"voice.ut4convergence.com\" --insecure"),
+		"curl enrollment fallback accepts only safe DNS host names");
+	check(!curl_https_post(L"voice.ut4convergence.com", 443, L"/other", "{}", curl_response, error) &&
+		error == "curl enrollment fallback rejected the service URL",
+		"curl enrollment fallback is restricted to the enrollment endpoint");
+	error.clear();
+	bool wininet_transport_failure = false;
+	check(!wininet_https_post(L"voice.ut4convergence.com", 443, L"/other", "{}", curl_response, error,
+		wininet_transport_failure) && wininet_transport_failure &&
+		error == "WinINet enrollment fallback rejected the service URL",
+		"WinINet enrollment fallback is restricted to the enrollment endpoint");
+	error.clear();
+	check(parse_curl_https_response("{\"ticket\":\"ok\"}\n200", curl_response, error) &&
+		curl_response == "{\"ticket\":\"ok\"}", "curl enrollment fallback separates a successful HTTP status");
+	error.clear();
+	check(!parse_curl_https_response("{\"error\":\"convergence_banned\"}\n403", curl_response, error) &&
+		error == "server returned HTTP 403" && curl_response == "{\"error\":\"convergence_banned\"}",
+		"curl enrollment fallback preserves non-200 response bodies");
+	error.clear();
+	check(!parse_curl_https_response("invalid", curl_response, error) &&
+		error == "curl enrollment fallback returned no HTTP status",
+		"curl enrollment fallback rejects output without a status marker");
+	error.clear();
 	check(save_login_credentials("test-user", "test-password", error), "synthetic login credentials are saved with DPAPI");
 	std::vector<std::uint8_t> old_ticket(voice_relay::Ticket::encoded_size, 0);
 	check(voice_relay::TicketStore::save(old_ticket, error), "expired ticket fixture is cached");
 	std::wstring config_path;
 	stub_sdk::ConnectionConfig endpoint;
 	check(stub_sdk::connection_config_path(config_path, error) &&
-		_putenv_s("VIVOX_RELAY_HOST", "relay.example.org") == 0 && _putenv_s("VIVOX_RELAY_PORT", "12345") == 0 &&
+		_putenv_s("VIVOX_RELAY_HOST", "45-66-136-15.SSLIP.IO") == 0 && _putenv_s("VIVOX_RELAY_PORT", "12345") == 0 &&
 		ensure_relay_config(error) && resolve_presence_relay(endpoint, error) &&
-		endpoint.host == "relay.example.org" && endpoint.port == 12345,
-		"configuration migrates legacy per-user relay settings");
+		endpoint.host == "45.66.136.15" && endpoint.port == 12345,
+		"configuration repairs the legacy sslip relay host");
 	check(_putenv_s("VIVOX_RELAY_HOST", "other.example.org") == 0 && ensure_relay_config(error) &&
-		resolve_presence_relay(endpoint, error) && endpoint.host == "relay.example.org" && endpoint.port == 12345,
-		"existing configuration is preserved over later environment changes");
+		resolve_presence_relay(endpoint, error) && endpoint.host == "45.66.136.15" && endpoint.port == 12345,
+		"existing canonical configuration is preserved over later environment changes");
 	check(WritePrivateProfileStringW(L"Connection", L"relay_port", L"invalid", config_path.c_str()) &&
 		!ensure_relay_config(error) && !resolve_presence_relay(endpoint, error),
 		"initialization and presence reject malformed configuration");
@@ -109,6 +134,12 @@ int main() {
 	check(_putenv_s("VIVOX_RELAY_HOST", "bad host") == 0 && !ensure_relay_config(error) &&
 		GetFileAttributesW(config_path.c_str()) == INVALID_FILE_ATTRIBUTES,
 		"invalid legacy host does not create configuration");
+	check(WritePrivateProfileStringW(L"Connection", L"relay_host", L"relay.example.org", config_path.c_str()) &&
+		WritePrivateProfileStringW(L"Connection", L"relay_port", L"12345", config_path.c_str()) &&
+		!ensure_relay_config(error), "unknown preserved relay host is rejected");
+	check(WritePrivateProfileStringW(L"Connection", L"relay_host", L"45.66.136.15", config_path.c_str()) &&
+		ensure_relay_config(error), "canonical preserved relay host is accepted");
+	check(DeleteFileW(config_path.c_str()) != FALSE, "relay configuration fixture is reset");
 	check(_putenv_s("VIVOX_RELAY_HOST", "") == 0 && _putenv_s("VIVOX_RELAY_PORT", "70000") == 0 &&
 		!ensure_relay_config(error) && GetFileAttributesW(config_path.c_str()) == INVALID_FILE_ATTRIBUTES,
 		"invalid legacy port does not create configuration");
@@ -121,12 +152,34 @@ int main() {
 	enrollment_response = "{\"ticket\":\"" + std::string(voice_relay::Ticket::encoded_size * 2, '1') +
 		"\",\"relay_key\":\"" + std::string(64, '2') + "\"}";
 	reset();
+	std::wstring resolved_ticket_host;
+	unsigned short resolved_ticket_port = 0;
 	check(_putenv_s("VIVOX_TICKET_HOST", "") == 0 &&
-		!renew_voice_ticket(L"test.invalid", "test-access-token", error) &&
-		error == "VIVOX_TICKET_HOST is required for standalone voice enrollment" && calls.empty(),
-		"standalone enrollment has no compiled ticket-service fallback");
-	check(_putenv_s("VIVOX_TICKET_HOST", "voice.ut4convergence.com") == 0,
-		"owned ticket-service host is configured for legacy helper tests");
+		resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		resolved_ticket_host == L"voice.ut4convergence.com" && resolved_ticket_port == 443 && error.empty(),
+		"missing ticket-service host uses the owned HTTPS endpoint");
+	check(_putenv_s("VIVOX_TICKET_HOST", "45-66-136-15.SSLIP.IO") == 0 &&
+		resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		resolved_ticket_host == L"voice.ut4convergence.com" && resolved_ticket_port == 443 &&
+		env_or("VIVOX_TICKET_HOST", "") == "voice.ut4convergence.com",
+		"stale sslip ticket-service host is repaired before enrollment");
+	check(_putenv_s("VIVOX_TICKET_HOST", "45.66.136.15") == 0 &&
+		resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		resolved_ticket_host == L"voice.ut4convergence.com" && resolved_ticket_port == 443,
+		"stale numeric ticket-service host is repaired before enrollment");
+	error.clear();
+	check(_putenv_s("VIVOX_TICKET_HOST", "attacker.invalid") == 0 &&
+		!resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		error == "VIVOX_TICKET_HOST must be voice.ut4convergence.com",
+		"unknown ticket-service host overrides are rejected");
+	error.clear();
+	check(_putenv_s("VIVOX_TICKET_HOST", "voice.ut4convergence.com") == 0 &&
+		_putenv_s("VIVOX_TICKET_PORT", "444") == 0 &&
+		!resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		error == "VIVOX_TICKET_PORT must be 443 for voice.ut4convergence.com",
+		"non-HTTPS ticket-service port overrides are rejected");
+	check(_putenv_s("VIVOX_TICKET_PORT", "443") == 0,
+		"owned ticket-service endpoint is configured for legacy helper tests");
 	error.clear();
 	reset();
 	check(refresh_login(L"test.invalid", "Basic test", error), "automatic refresh renews both voice and game credentials");

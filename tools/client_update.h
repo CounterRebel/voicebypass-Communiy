@@ -15,6 +15,11 @@ namespace client_update {
 constexpr const char* publisher_thumbprint = "75124CE39DA8C5ADCA4D2A9A2BB969F418B1B661";
 inline const std::vector<std::wstring>& payload_files() {
 	static const std::vector<std::wstring> files{L"voice_login.exe", L"version.dll", L"vivoxsdk_x64.dll",
+		L"UT4VoiceClient-GUI-Installer.exe", L"Start-UT4Voice.ps1", L"curl-openssl.exe", L"CURL-COPYING.txt"};
+	return files;
+}
+inline const std::vector<std::wstring>& core_payload_files() {
+	static const std::vector<std::wstring> files{L"voice_login.exe", L"version.dll", L"vivoxsdk_x64.dll",
 		L"UT4VoiceClient-GUI-Installer.exe", L"Start-UT4Voice.ps1"};
 	return files;
 }
@@ -60,7 +65,10 @@ inline bool verify_package(const std::wstring& directory, std::wstring& error, P
 	CertFreeCertificateContext(signer);
 	if (!trusted) { error = L"The update was not signed by the expected publisher."; return false; }
 	std::string json(manifest.begin(), manifest.end());
-	for (const auto& file : payload_files()) {
+	std::string curl_hash;
+	const bool has_curl = ticket_service::json_string_field(json, "curl-openssl.exe", curl_hash);
+	const auto& files_to_verify = has_curl ? payload_files() : core_payload_files();
+	for (const auto& file : files_to_verify) {
 		std::vector<BYTE> bytes;
 		std::string expected;
 		std::string name;

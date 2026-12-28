@@ -33,8 +33,11 @@ several critical usability fixes:
 - The replacement `vivoxsdk_x64.dll` builds and loads in the UT4 Vivox plugin
   path.
 - Microphone behavior follows the game lifecycle: outside a tracked match the
-  standalone client keeps capture open, while in a match the Voice Chat checkbox
-  and PTT state control capture.
+  standalone client keeps capture open. In a match, UT4's **Voice Chat** checkbox
+  is the authoritative global control, and the PTT state controls capture when
+  voice chat is enabled. Clearing the checkbox stops outgoing capture and
+  silences all incoming players; checking it again restarts audio without a
+  game restart.
 - Match-room and team-color routing uses the trusted observer roster when the
   operator enables it, and fails closed when that roster is absent or stale.
   Legacy client-declared routing remains limited to the test-only compatibility path.

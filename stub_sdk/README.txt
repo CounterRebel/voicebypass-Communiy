@@ -278,31 +278,32 @@ The first implementation is an isolated ABI surface test:
   VIVOX_RELAY_HOST and VIVOX_RELAY_PORT override the host and port. Setup
   failures are traced when VIVOX_STUB_TRACE=1; device failures do not close a
   healthy relay connection. See relay\README.txt for ticket and compatibility
-  limitations. Microphone gating follows the match lifecycle: tracking starts
-  with VIVOX_FORCE_OPEN_MIC=1 behavior outside a match, and a non-empty tracked
-  room disables that override so the Voice Chat checkbox and PTT state are
-  authoritative in-game. Subtype 61 (connector_mute_local_mic)'s request +0x38
-  (a 32-bit normalized bool) is read directly in issue() and forwarded to
-  AudioBridge::set_muted(), which gates whether captured audio is encoded/sent
-  (capture still drains so WASAPI/the accumulator never fall behind). Leaving
-  the room restores the outside-game force-open behavior. The field's offset
-  and the fact the response is fully ignored by the plugin were
-  confirmed by
-  direct disassembly of the installed plugin's own mute-setter function (plugin
-  RVA 0x1B420, which constructs the request via the imported
-  vx_req_connector_mute_local_mic_create and writes the bool at +0x38 right
-  before calling vx_issue_request). See build-status.txt for the full
-  disassembly trace, including the independent-confirmation sibling
-  function for subtype 62 (connector_mute_local_speaker) found immediately
-  afterward. Verified via a real-hardware, non-CTest manual test
-  (stub_sdk/audio_bridge_test.cpp, its own stub_sdk\build-audio directory)
-  that self-hosts an in-process relay server, confirms the bridge reaches
-  and leaves an active state, and now also confirms set_muted()/muted()
-  work and the pump loop stays healthy while muted; NOT YET exercised
-  against the live UT4 install or a separately-run relay_server.exe. See
-  build-status.txt for the full design rationale and verification trace,
-  including a join-event-
-  draining bug this test caught and fixed.
+  limitations. PTT/mute gating is implemented: subtype 61 (connector_mute_local_mic)'s
+  request +0x38 (a 32-bit normalized bool) is read directly in issue() and
+  forwarded to AudioBridge::set_muted(), which gates whether captured audio
+  is encoded/sent (capture still drains so WASAPI/the accumulator never
+  falls behind). The bridge defaults to unmuted because live tracing found
+  that UT4 can run an entire session without issuing subtype 61 at all. A
+  muted default therefore left the player permanently voiceless with no event
+  available to reopen the microphone. The former VIVOX_FORCE_OPEN_MIC launch
+  override is removed; a real subtype-61 request still overrides the default
+  immediately, preserving push-to-talk and explicit microphone mute behavior.
+
+  The open default is deliberately subordinate to UT4's Voice Chat checkbox.
+  The SDK polls bVoiceChatEnabled in GameUserSettings.ini. Clearing the checkbox
+  disables the audio pump, gates queued and newly received playback, and mutes
+  capture; checking it again restores audio_enabled because UT4 also sends a
+  native subtype-2 session-end request when the box is cleared. Without that
+  explicit restart, the first off/on cycle left the pump stopped until the game
+  restarted. This makes the checkbox a global send-and-receive privacy control
+  rather than allowing the open microphone default to bypass the user's choice.
+
+  The subtype-61 field offset and the fact its response is fully ignored by the
+  plugin were confirmed by direct disassembly of the installed plugin's own
+  mute-setter function (plugin RVA 0x1B420, which constructs the request via
+  vx_req_connector_mute_local_mic_create and writes the bool at +0x38 before
+  vx_issue_request). Regression tests cover the open default, checkbox mute,
+  checkbox re-enable state and persistent-ticket standalone launch behavior.
 - Device enumeration subtypes 87/88 deliberately always fail, even under the
   opt-in synthetic-success build, and this is a verified safety requirement, not
   just unfinished work: vivox-abi-findings.txt states both render/capture device
