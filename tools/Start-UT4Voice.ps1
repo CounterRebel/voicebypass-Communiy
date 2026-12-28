@@ -1,7 +1,9 @@
 param(
 	[string]$GamePath,
 	[switch]$ShowFriends,
-	[switch]$Overlay
+	[switch]$Overlay,
+	[switch]$VerifyMatchPresence,
+	[string[]]$WatchAccountId
 )
 
 $ErrorActionPreference = 'Stop'
@@ -203,6 +205,30 @@ function Get-VoicePresence([string[]]$AccountIds) {
 		}
 	}
 	return $online
+}
+
+function Invoke-VerifyMatchPresence {
+	# Presence-only check: confirms a live match and its advertised connection
+	# details through the public master-server API. It does not verify team
+	# assignment; UT4's master server exposes only flat player lists here.
+	if (-not $WatchAccountId -or $WatchAccountId.Count -eq 0) {
+		throw 'Specify at least one -WatchAccountId (32 hex character UT4 account ID) to verify.'
+	}
+	foreach ($id in $WatchAccountId) {
+		if ($id -notmatch '^[0-9a-fA-F]{32}$') { throw "Invalid account ID: $id" }
+	}
+	$presence = Get-VoiceMatchPresence -AccountIds $WatchAccountId
+	foreach ($id in $WatchAccountId) {
+		$key = $id.ToLowerInvariant()
+		if ($presence.ContainsKey($key)) {
+			$match = $presence[$key]
+			Write-Host ("{0}: match found (server {1}:{2}, name '{3}', open public={4} private={5}, full={6}, allowJoinInProgress={7})" -f `
+				$key, $match.Address, $match.Port, $match.ServerName, $match.OpenPublicPlayers, $match.OpenPrivatePlayers, $match.IsFull, $match.AllowJoinInProgress)
+		} else {
+			Write-Host "${key}: no live match found."
+		}
+	}
+	return $presence
 }
 
 function Get-VoiceMatchPresence([string[]]$AccountIds) {
@@ -532,7 +558,11 @@ public class VoiceFriendsButton : Button {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-	if ($ShowFriends) { Show-VoiceFriends -Overlay:$Overlay }
+	if ($VerifyMatchPresence) {
+		$presence = Invoke-VerifyMatchPresence
+		exit $(if ($presence.Count -gt 0) { 0 } else { 1 })
+	}
+	elseif ($ShowFriends) { Show-VoiceFriends -Overlay:$Overlay }
 	elseif ($Overlay) {
 		$deadline = [datetime]::UtcNow.AddMinutes(5)
 		while (-not (Test-UT4GameRunning) -and [datetime]::UtcNow -lt $deadline) { Start-Sleep -Seconds 1 }

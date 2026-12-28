@@ -27,6 +27,17 @@ credential using Windows DPAPI for the signed-in user.
 The current launcher does not check for or install client updates. Older
 installed packages may still contain their previous updater.
 
+For a standalone match-existence check that needs no running UT4 process or
+dedicated observer machine, run from this folder:
+
+  .\Start-UT4Voice.ps1 -VerifyMatchPresence -WatchAccountId <32-hex-account-id>
+
+This queries the public master-server matchmaking API and reports whether each
+watched account is in a live match, including the advertised server address,
+port, open slots, and join-in-progress status. It is presence-only: it does
+not verify per-player team assignment and does not replace the trusted observer
+required for authoritative team-only routing.
+
 The relay endpoint is stored in %LOCALAPPDATA%\UT4VoiceRelay\connection.ini.
 The installer preserves an existing file and, when creating it, uses existing
 VIVOX_RELAY_HOST and VIVOX_RELAY_PORT settings if present. It does not write

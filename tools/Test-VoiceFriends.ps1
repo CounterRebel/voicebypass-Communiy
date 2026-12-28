@@ -47,6 +47,15 @@ $script:matchResponse = '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","serverAddres
 Assert-Rejected { Get-VoiceMatchPresence @('11111111111111111111111111111111') } 'malformed advertised player IDs are rejected'
 $script:matchResponse = '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","serverAddress":"203.0.113.8;quit","serverPort":7777,"publicPlayers":["11111111111111111111111111111111"],"privatePlayers":[]}]'
 Assert-Rejected { Get-VoiceMatchPresence @('11111111111111111111111111111111') } 'unsafe server address cannot be passed to the game console'
+$script:matchResponse = '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","serverName":"Fixture Match","serverAddress":"203.0.113.8","serverPort":7777,"openPublicPlayers":2,"openPrivatePlayers":0,"allowJoinInProgress":true,"publicPlayers":["11111111111111111111111111111111"],"privatePlayers":[]}]'
+Assert-Rejected { Invoke-VerifyMatchPresence } '-VerifyMatchPresence requires at least one -WatchAccountId'
+$WatchAccountId = @('not-an-id')
+Assert-Rejected { Invoke-VerifyMatchPresence } '-VerifyMatchPresence rejects malformed account IDs'
+$WatchAccountId = @('11111111111111111111111111111111', '99999999999999999999999999999999')
+$verified = Invoke-VerifyMatchPresence
+Assert-True ($verified.Count -eq 1 -and $verified.ContainsKey('11111111111111111111111111111111') -and $verified['11111111111111111111111111111111'].Address -ceq '203.0.113.8' -and $verified['11111111111111111111111111111111'].Port -eq 7777) '-VerifyMatchPresence finds a live match using only the master-server query'
+Assert-True (-not $verified.ContainsKey('99999999999999999999999999999999')) '-VerifyMatchPresence reports no live match for an absent account'
+$WatchAccountId = $null
 $command = Get-VoiceJoinCommand '203.0.113.8' 7777 'ABCDEF11111111111111111111111111'
 Assert-True ($command -ceq 'open 203.0.113.8:7777?Friend=abcdef11111111111111111111111111') 'join command includes the selected friend account for hub match placement'
 Assert-Rejected { Get-VoiceJoinCommand '203.0.113.8;quit' 7777 '11111111111111111111111111111111' } 'join command rejects an unsafe address'
