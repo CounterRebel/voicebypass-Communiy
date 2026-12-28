@@ -378,6 +378,11 @@ DWORD WINAPI logTailThreadProc(LPVOID) {
 		bool voiceChatEnabled = true;
 		if (readVoiceChatEnabled(voiceChatEnabled) && voiceChatEnabled != lastVoiceChatEnabled) {
 			g_audio_bridge.set_voice_chat_enabled(voiceChatEnabled);
+			// UT4 tears down the native session when the checkbox is cleared,
+			// which also stops our pump through the subtype-2 callback. Restore
+			// audio_enabled on the checked transition so voice can resume without
+			// requiring a game restart.
+			g_audio_bridge.set_audio_enabled(voiceChatEnabled);
 			lastVoiceChatEnabled = voiceChatEnabled;
 			stubTracef("audio-bridge: Voice Chat checkbox enabled=%d", voiceChatEnabled ? 1 : 0);
 		}
