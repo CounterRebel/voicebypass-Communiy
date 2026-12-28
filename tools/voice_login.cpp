@@ -827,9 +827,9 @@ bool curl_https_post(const std::wstring& host, unsigned short port, const std::w
 	std::wstring url = L"https://" + host;
 	if (port != INTERNET_DEFAULT_HTTPS_PORT) url += L":" + std::to_wstring(port);
 	url += path;
-	std::wstring command = L"curl.exe --proto =https --silent --show-error --connect-timeout 10 --max-time 30 "
-		L"--request POST --header \"Content-Type: application/json\" --data-binary @- "
-		L"--write-out \"\\n%{http_code}\" --url \"" + url + L"\"";
+	std::wstring command = L"curl.exe --proto =https --silent --show-error --ssl-revoke-best-effort "
+		L"--connect-timeout 10 --max-time 30 --request POST --header \"Content-Type: application/json\" "
+		L"--data-binary @- --write-out \"\\n%{http_code}\" --url \"" + url + L"\"";
 	std::vector<wchar_t> command_buffer(command.begin(), command.end());
 	command_buffer.push_back(L'\0');
 	STARTUPINFOW startup{sizeof(startup)};
@@ -881,7 +881,8 @@ bool curl_https_post(const std::wstring& host, unsigned short port, const std::w
 		return false;
 	}
 	if (wait_result != WAIT_OBJECT_0 || exit_code != 0) {
-		error = "curl enrollment fallback failed (exit " + std::to_string(exit_code) + ")";
+		const std::size_t detail_start = output.size() > 512 ? output.size() - 512 : 0;
+		error = "curl enrollment fallback failed (exit " + std::to_string(exit_code) + "): " + output.substr(detail_start);
 		return false;
 	}
 	return parse_curl_https_response(output, response, error);
