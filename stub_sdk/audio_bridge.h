@@ -139,7 +139,8 @@ public:
 	// still immediately takes effect and overrides this default either way.
 	void set_muted(bool muted) { muted_.store(muted); }
 	void set_voice_chat_enabled(bool enabled) { voice_chat_enabled_.store(enabled); }
-	bool muted() const { return !voice_chat_enabled_.load() || muted_.load(); }
+	bool voice_chat_enabled() const { return voice_chat_enabled_.load(); }
+	bool muted() const { return !voice_chat_enabled() || muted_.load(); }
 
 	// UT4's own "mute this player" UI (right-click a name in the scoreboard)
 	// issues vx_req_session_set_participant_mute_for_me_create (subtype 27)
@@ -474,6 +475,10 @@ private:
 						if (log_hook) log_hook(("audio-bridge: receiver.render FAILED: " + renderError).c_str());
 						break;
 					}
+					if (!voice_chat_enabled()) {
+						available -= voice_audio::samples_per_frame;
+						continue;
+					}
 					if (!render.write(pcm, renderError)) {
 						if (log_hook) log_hook(("audio-bridge: render.write FAILED: " + renderError).c_str());
 						break;
@@ -546,8 +551,9 @@ private:
 						remoteColor, remoteName.c_str());
 					// UT4's per-player mute silences playback only, not the
 					// speaking indicator -- the icon still reflects reality for
-					// everyone else, only this client stops hearing them.
-					skipPlayback = is_participant_muted(remoteName, remoteId);
+					// everyone else, only this client stops hearing them. The global
+					// Voice Chat checkbox also suppresses every incoming player.
+					skipPlayback = !voice_chat_enabled() || is_participant_muted(remoteName, remoteId);
 				} else if (event.kind == voice_relay::SessionEvent::Kind::sender_departed && remote_activity_hook) {
 					remote_activity_hook(event.sender, false, 0.0, 0xFF, "");
 				}

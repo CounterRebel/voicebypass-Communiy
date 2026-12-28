@@ -54,9 +54,9 @@ int main() {
 	};
 	check(!bridge.muted(), "standalone bridge defaults to an open microphone until a PTT mute request arrives");
 	bridge.set_voice_chat_enabled(false);
-	check(bridge.muted(), "disabling Voice Chat mutes capture");
+	check(!bridge.voice_chat_enabled() && bridge.muted(), "disabling Voice Chat mutes capture and playback");
 	bridge.set_voice_chat_enabled(true);
-	check(!bridge.muted(), "enabling Voice Chat restores capture without a PTT transition");
+	check(bridge.voice_chat_enabled() && !bridge.muted(), "enabling Voice Chat restores capture and playback without a PTT transition");
 	auto pump = [&](int milliseconds) {
 		const auto end = GetTickCount64() + milliseconds;
 		while (GetTickCount64() < end) {
