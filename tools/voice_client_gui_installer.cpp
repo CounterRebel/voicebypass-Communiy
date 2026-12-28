@@ -356,6 +356,19 @@ void show_error(HWND owner, const wchar_t* text) {
 	MessageBoxW(owner, text, L"UT4 Community Convergence Launcher Installer", MB_OK | MB_ICONERROR);
 }
 
+// Persists update/install failures to disk so the reason survives after the
+// MessageBoxW is dismissed; startup.log only records the exit code otherwise,
+// which leaves the real cause undiagnosable once the dialog is closed.
+void log_update_error(const wchar_t* text) {
+	const std::wstring path = g_user_local_app_data + L"\\UT4VoiceClient\\update-error.log";
+	SYSTEMTIME now;
+	GetSystemTime(&now);
+	wchar_t stamp[32];
+	swprintf_s(stamp, L"%04u-%02u-%02uT%02u:%02u:%02uZ", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+	std::wofstream log(path, std::ios::app);
+	if (log) log << stamp << L" " << text << std::endl;
+}
+
 void show_info(HWND owner, const wchar_t* text) {
 	MessageBoxW(owner, text, L"UT4 Community Convergence Launcher Installer", MB_OK | MB_ICONINFORMATION);
 }
@@ -1152,6 +1165,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 				result = 3;
 			} else {
 				show_error(nullptr, revert_error.c_str());
+				log_update_error(revert_error.c_str());
 			}
 		} else {
 			std::wstring error;
@@ -1159,16 +1173,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
 			result = updated ? 0 : 1;
 			if (!updated) {
 				show_error(nullptr, error.c_str());
+				log_update_error(error.c_str());
 			} else {
 				std::wstring shortcut_error;
 				if (!create_client_shortcuts(root, shortcut_error)) {
 					show_error(nullptr, (L"The update was installed, but desktop shortcuts could not be updated. " + shortcut_error).c_str());
+					log_update_error((L"Update installed but shortcuts failed: " + shortcut_error).c_str());
 					result = 1;
 				}
 				if (!has_saved_voice_account()) {
 					std::wstring setup_error;
 					if (!run_account_setup_and_wait(setup_error)) {
 						show_error(nullptr, setup_error.c_str());
+						log_update_error((L"Update installed but account setup failed: " + setup_error).c_str());
 						result = 2;
 					}
 				}

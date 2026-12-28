@@ -107,7 +107,11 @@ function Install-LatestRelease([string]$InstalledDirectory, [string]$Executable)
 				$process = Start-Process -FilePath $installer -ArgumentList @('--update', ('"' + $root + '"')) -Verb RunAs -Wait -PassThru
 				if ($process.ExitCode -eq 2) { throw 'The update installed, but voice account setup was not completed.' }
 				if ($process.ExitCode -eq 3) { throw 'USER_DECLINED_UPDATE_REVERTED' }
-				if ($process.ExitCode -ne 0) { throw "The update installer failed (exit $($process.ExitCode))." }
+				if ($process.ExitCode -ne 0) {
+				$reasonPath = Join-Path $InstalledDirectory 'update-error.log'
+				$reason = if (Test-Path -LiteralPath $reasonPath) { (Get-Content -LiteralPath $reasonPath -Tail 1) } else { $null }
+				throw "The update installer failed (exit $($process.ExitCode))$(if ($reason) { ": $reason" })."
+				}
 				$installed = Read-VerifiedManifest $InstalledDirectory
 				if ($installed.version -ne $candidate.version) { throw 'The installed update version was not verified.' }
 				$current = $installed
