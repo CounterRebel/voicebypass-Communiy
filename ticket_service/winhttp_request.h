@@ -44,17 +44,24 @@ inline std::string url_encode(const std::string& text) {
 // body. extra_headers/content_type/body/response are all UTF-8. Returns
 // false (with error set) on any transport failure or a non-200 response, so
 // callers never have to separately check status_code themselves.
-inline bool https_request(const std::wstring& host, INTERNET_PORT port, const std::wstring& method,
+// transport_failure is set to true only when the failure happened below the
+// HTTP layer (DNS/connect/TLS/timeout), as opposed to a well-formed non-200
+// response, so https_request() knows which failures are worth retrying.
+inline bool https_request_once(const std::wstring& host, INTERNET_PORT port, const std::wstring& method,
 	const std::wstring& path, const std::string& extra_headers, const std::string& content_type,
-	const std::string& body, std::string& response, std::string& error) {
+	const std::string& body, std::string& response, std::string& error, bool& transport_failure) {
+	transport_failure = false;
 	HINTERNET session = WinHttpOpen(L"UT4VoiceRelay/1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
 		WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-	if (!session) { error = "WinHttpOpen failed: " + std::to_string(GetLastError()); return false; }
-	// A hung remote endpoint must not hang the caller forever.
-	WinHttpSetTimeouts(session, 5000, 5000, 5000, 5000);
+	if (!session) { error = "WinHttpOpen failed: " + std::to_string(GetLastError()); transport_failure = true; return false; }
+	// A hung remote endpoint must not hang the caller forever. 10s tolerates a
+	// slow TLS handshake (e.g. the ticket service mid-restart) without hanging
+	// the CLI for an unreasonable amount of time.
+	WinHttpSetTimeouts(session, 10000, 10000, 10000, 10000);
 	HINTERNET connection = WinHttpConnect(session, host.c_str(), port, 0);
 	if (!connection) {
 		error = "WinHttpConnect failed: " + std::to_string(GetLastError());
+		transport_failure = true;
 		WinHttpCloseHandle(session);
 		return false;
 	}
@@ -62,6 +69,7 @@ inline bool https_request(const std::wstring& host, INTERNET_PORT port, const st
 		WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
 	if (!request_handle) {
 		error = "WinHttpOpenRequest failed: " + std::to_string(GetLastError());
+		transport_failure = true;
 		WinHttpCloseHandle(connection);
 		WinHttpCloseHandle(session);
 		return false;
@@ -85,15 +93,17 @@ inline bool https_request(const std::wstring& host, INTERNET_PORT port, const st
 		response.clear();
 		for (;;) {
 			DWORD available = 0;
-			if (!WinHttpQueryDataAvailable(request_handle, &available)) { ok = false; break; }
+			if (!WinHttpQueryDataAvailable(request_handle, &available)) { ok = false; transport_failure = true; break; }
 			if (available == 0) break;
 			// Bounded: none of this project's calls ever need more than a small JSON body.
 			if (response.size() + available > 65536) { ok = false; error = "response too large"; break; }
 			std::vector<char> buffer(available);
 			DWORD read = 0;
-			if (!WinHttpReadData(request_handle, buffer.data(), available, &read)) { ok = false; break; }
+			if (!WinHttpReadData(request_handle, buffer.data(), available, &read)) { ok = false; transport_failure = true; break; }
 			response.append(buffer.data(), read);
 		}
+	} else {
+		transport_failure = true;
 	}
 	if (ok && error.empty() && status_code != 200) {
 		ok = false;
@@ -104,6 +114,30 @@ inline bool https_request(const std::wstring& host, INTERNET_PORT port, const st
 	WinHttpCloseHandle(connection);
 	WinHttpCloseHandle(session);
 	return ok;
+}
+
+// Retries https_request_once up to two extra times (three attempts total)
+// when a failure is transport-level (DNS/connect/TLS/timeout), since those
+// are the kind a brief server restart or a flaky network link produces. A
+// well-formed non-200 response (wrong password, banned account, etc.) is
+// never retried, since retrying would not change the outcome.
+inline bool https_request(const std::wstring& host, INTERNET_PORT port, const std::wstring& method,
+	const std::wstring& path, const std::string& extra_headers, const std::string& content_type,
+	const std::string& body, std::string& response, std::string& error) {
+	const int max_attempts = 3;
+	const DWORD retry_delays_ms[max_attempts - 1] = { 500, 1500 };
+	for (int attempt = 0; attempt < max_attempts; ++attempt) {
+		bool transport_failure = false;
+		std::string attempt_error;
+		bool ok = https_request_once(host, port, method, path, extra_headers, content_type, body, response,
+			attempt_error, transport_failure);
+		if (ok || !transport_failure || attempt == max_attempts - 1) {
+			error = attempt_error;
+			return ok;
+		}
+		Sleep(retry_delays_ms[attempt]);
+	}
+	return false;
 }
 
 inline bool https_get(const std::wstring& host, INTERNET_PORT port, const std::wstring& path,
