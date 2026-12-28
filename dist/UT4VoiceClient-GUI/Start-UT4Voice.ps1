@@ -149,9 +149,11 @@ function Start-VoiceClient {
 	try {
 		$owned = $mutex.WaitOne(0)
 		if (-not $owned) { throw 'UT4 Community Convergence Launcher is already starting or updating.' }
-		if (-not (Test-Path -LiteralPath $GamePath -PathType Leaf) -or
-			[IO.Path]::GetFileName($GamePath) -ne 'UE4-Win64-Shipping.exe' -or $GamePath.Contains('"')) {
-			throw 'The UT4 executable path is invalid.'
+		if ([string]::IsNullOrWhiteSpace($GamePath) -or
+			$GamePath.Contains('"') -or
+			-not (Test-Path -LiteralPath $GamePath -PathType Leaf) -or
+			[IO.Path]::GetFileName($GamePath) -ne 'UE4-Win64-Shipping.exe') {
+			throw 'The UT4 executable path is missing or invalid. Start the game with the UT4 Community Convergence Launcher shortcut.'
 		}
 		if (Test-UT4GameRunning) { throw 'Close UT4 before starting or updating the voice client.' }
 		try {
