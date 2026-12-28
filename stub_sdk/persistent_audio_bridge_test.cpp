@@ -52,11 +52,11 @@ int main() {
 		std::printf("%s: %s\n", ok ? "PASS" : "FAIL", text);
 		if (!ok) ++failures;
 	};
-	check(!bridge.muted(), "standalone bridge defaults to an open microphone until a PTT mute request arrives");
+	check(!bridge.muted(), "outside a match the standalone microphone is forced open");
 	bridge.set_voice_chat_enabled(false);
-	check(!bridge.voice_chat_enabled() && bridge.muted(), "disabling Voice Chat mutes capture and playback");
+	check(!bridge.voice_chat_enabled() && !bridge.muted(), "outside-game force-open overrides the Voice Chat checkbox");
 	bridge.set_voice_chat_enabled(true);
-	check(bridge.voice_chat_enabled() && !bridge.muted(), "enabling Voice Chat restores capture and playback without a PTT transition");
+	check(bridge.voice_chat_enabled() && !bridge.muted(), "re-enabling Voice Chat preserves outside-game force-open");
 	auto pump = [&](int milliseconds) {
 		const auto end = GetTickCount64() + milliseconds;
 		while (GetTickCount64() < end) {
@@ -85,6 +85,10 @@ int main() {
 	check(!bridge.force_open_mic() && bridge.muted(),
 		"entering a match disables force-open and honors the Voice Chat checkbox");
 	bridge.set_muted(false);
+	bridge.set_voice_chat_enabled(false);
+	check(bridge.muted(), "in-game Voice Chat checkbox mutes capture and playback");
+	bridge.set_voice_chat_enabled(true);
+	check(!bridge.muted(), "in-game Voice Chat re-enable restores capture and playback");
 	check(!bridge.muted(), "in-game unmute re-enables capture");
 	in_match.store(false);
 	bridge.set_audio_enabled(false);
