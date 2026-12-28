@@ -325,11 +325,15 @@ The first implementation is an isolated ABI surface test:
   falls behind). The bridge now defaults to unmuted because live tracing found
   that UT4 can run an entire session without issuing subtype 61 at all. A
   muted default therefore left the player permanently voiceless with no event
-  available to reopen the microphone. The former VIVOX_FORCE_OPEN_MIC launch
-  override was removed; a real subtype-61 request still overrides the default
-  immediately, preserving push-to-talk and explicit microphone mute behavior.
+  available to reopen the microphone.  Outside a tracked match, the bridge keeps capture force-open because UT4 can
+  complete a session without issuing subtype 61. Entering a non-empty tracked
+  room disables that override; the Voice Chat checkbox and PTT/mute state then
+  control capture in-game.
 
-  The open default is deliberately subordinate to UT4's Voice Chat checkbox.
+  The Voice Chat checkbox remains the global in-game control. Clearing it gates
+  capture and all incoming playback; checking it again restores audio without a
+  game restart.
+
   The SDK polls bVoiceChatEnabled in GameUserSettings.ini. Clearing the checkbox
   disables the audio pump, gates queued and newly received playback, and mutes
   capture; checking it again restores audio_enabled because UT4 also sends a
