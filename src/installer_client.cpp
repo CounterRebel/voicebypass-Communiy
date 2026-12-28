@@ -126,6 +126,9 @@ BOOL write_client_launcher(const char* launcher_path, const char* key_file, cons
 	fprintf(file, "set /p VIVOX_RELAY_KEY=<\"%s\"\n", key_file);
 	fprintf(file, "set \"VIVOX_RELAY_HOST=%s\"\n", RELAY_HOST);
 	fprintf(file, "set \"VIVOX_RELAY_PORT=%s\"\n", RELAY_PORT);
+	// version.dll only installs its voice hooks when NCP_CONVERGENCE_MODE=session; an unset
+	// value now leaves it disabled, so the standalone client launcher must set it explicitly.
+	fprintf(file, "set \"NCP_CONVERGENCE_MODE=session\"\n");
 	fprintf(file, "start \"\" /d \"%s\" \"%s\" UnrealTournament -epicapp=UnrealTournamentDev -epicenv=Prod -EpicPortal\n", game_directory, game_exe_path);
 	fprintf(file, "endlocal\n");
 	fclose(file);
@@ -265,7 +268,8 @@ int main(void) {
 	printf("\n--- Setting Environment Variables ---\n");
 	if (!set_environment_variable("VIVOX_RELAY_KEY", relay_key) ||
 		!set_environment_variable("VIVOX_RELAY_HOST", RELAY_HOST) ||
-		!set_environment_variable("VIVOX_RELAY_PORT", RELAY_PORT)) {
+		!set_environment_variable("VIVOX_RELAY_PORT", RELAY_PORT) ||
+		!set_environment_variable("NCP_CONVERGENCE_MODE", "session")) {
 		pause_for_enter("Failed to configure environment variables.");
 		return 1;
 	}

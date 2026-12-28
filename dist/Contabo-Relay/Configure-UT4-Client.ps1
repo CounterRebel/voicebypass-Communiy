@@ -32,6 +32,9 @@ New-Item -ItemType Directory -Path $clientDirectory -Force | Out-Null
 [Environment]::SetEnvironmentVariable('VIVOX_RELAY_KEY', $relayKey, 'User')
 [Environment]::SetEnvironmentVariable('VIVOX_RELAY_HOST', $relayHost, 'User')
 [Environment]::SetEnvironmentVariable('VIVOX_RELAY_PORT', $port, 'User')
+# version.dll only installs its voice hooks when NCP_CONVERGENCE_MODE=session; an unset
+# value now leaves it disabled, so the standalone client must set it explicitly.
+[Environment]::SetEnvironmentVariable('NCP_CONVERGENCE_MODE', 'session', 'User')
 $relayKey = $null
 
 $defaultGame = Join-Path $env:ProgramFiles 'UnrealTournament\Engine\Binaries\Win64\UE4-Win64-Shipping.exe'
@@ -50,6 +53,7 @@ setlocal
 set /p VIVOX_RELAY_KEY=<"$keyFile"
 set "VIVOX_RELAY_HOST=$relayHost"
 set "VIVOX_RELAY_PORT=$port"
+set "NCP_CONVERGENCE_MODE=session"
 start "" /d "$gameDirectory" "$gameExecutable" UnrealTournament -epicapp=UnrealTournamentDev -epicenv=Prod -EpicPortal
 "@
 [IO.File]::WriteAllText($launcherFile, $launcher, [Text.Encoding]::ASCII)

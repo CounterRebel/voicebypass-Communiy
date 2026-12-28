@@ -123,6 +123,9 @@ BOOL write_host_launcher(const char* launcher_path, const char* relay_exe_path, 
 	fprintf(file, "set /p VIVOX_RELAY_KEY=<\"%%KEYFILE%%\"\n");
 	fprintf(file, "set \"VIVOX_RELAY_HOST=%s\"\n", HOST_IP);
 	fprintf(file, "set \"VIVOX_RELAY_PORT=%s\"\n", HOST_PORT);
+	// version.dll only installs its voice hooks when NCP_CONVERGENCE_MODE=session; an unset
+	// value now leaves it disabled, so the standalone host launcher must set it explicitly.
+	fprintf(file, "set \"NCP_CONVERGENCE_MODE=session\"\n");
 	fprintf(file, "echo Starting encrypted voice relay for public address %s:%s\n", HOST_IP, HOST_PORT);
 	fprintf(file, "start \"UT4 Voice Relay\" /min \"%s\" %s 0.0.0.0\n", relay_exe_path, HOST_PORT);
 	fprintf(file, "timeout /t 2 /nobreak >nul\n");
@@ -484,7 +487,8 @@ int main(int argc, char* argv[]) {
 	printf("\n--- Setting Environment Variables ---\n");
 	if (!set_environment_variable("VIVOX_RELAY_KEY", relay_key, FALSE) ||
 		!set_environment_variable("VIVOX_RELAY_HOST", relay_host, FALSE) ||
-		!set_environment_variable("VIVOX_RELAY_PORT", "52020", FALSE)) {
+		!set_environment_variable("VIVOX_RELAY_PORT", "52020", FALSE) ||
+		!set_environment_variable("NCP_CONVERGENCE_MODE", "session", FALSE)) {
 		return 1;
 	}
 
