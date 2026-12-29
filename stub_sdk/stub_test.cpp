@@ -347,9 +347,12 @@ int main(int argc, char** argv) {
 					}
 #endif
 				}
-			} else if (STUB_CONNECTOR_CREATE_SUCCESS && STUB_LOGIN_SUCCESS && STUB_GROUP_CREATE_SUCCESS && STUB_SESSION_ADD_SUCCESS && STUB_TRANSMIT_ALL_SUCCESS && subtypes[i] == 14) {
+			}
+#if STUB_CONNECTOR_CREATE_SUCCESS && STUB_LOGIN_SUCCESS && STUB_GROUP_CREATE_SUCCESS && STUB_SESSION_ADD_SUCCESS && STUB_TRANSMIT_ALL_SUCCESS
+			else if (subtypes[i] == 14) {
 				one = one && status == 0 && errorCode == 0;
 			}
+#endif
 #if STUB_SYNTHETIC_SUCCESS_RESPONSES
 			else if (subtypes[i] == 1 || subtypes[i] == 6 || subtypes[i] == 8 || subtypes[i] == 131) {
 				one = one && status == 0 && errorCode == 0;
@@ -424,6 +427,7 @@ int main(int argc, char** argv) {
 	}
 	std::printf("%s: account, media, text, participant, completion, and hot-swap event shapes\n", eventOk ? "PASS" : "FAIL");
 	if (!eventOk) ++failures;
+#if STUB_REAL_AUDIO
 	bool participantUpdateOk = enqueueParticipantUpdate(1, 0.25) == 0;
 	void* participantUpdate = nullptr;
 	if (participantUpdateOk) participantUpdateOk = getMessage(&participantUpdate) == 0 && participantUpdate != nullptr;
@@ -453,6 +457,9 @@ int main(int argc, char** argv) {
 	}
 	std::printf("%s: participant speaking-update ABI fields\n", participantUpdateOk ? "PASS" : "FAIL");
 	if (!participantUpdateOk) ++failures;
+#else
+	std::printf("SKIP: participant speaking-update ABI fields require STUB_REAL_AUDIO\n");
+#endif
 	eventOk = enqueueEvent(0) == 0x3F0;
 	std::printf("%s: invalid synthetic event rejected\n", eventOk ? "PASS" : "FAIL");
 	if (!eventOk) ++failures;

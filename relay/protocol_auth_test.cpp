@@ -43,6 +43,14 @@ bool reply_is(const p::Outcome& outcome, ClientId recipient, std::uint8_t comman
 		outcome.deliveries[0].recipient == recipient && outcome.deliveries[0].frame.type == p::reply &&
 		outcome.deliveries[0].frame.payload == std::vector<std::uint8_t>{command, static_cast<std::uint8_t>(status)};
 }
+
+Frame spoofed_versioned_audio() {
+	return Frame{p::audio, {
+		'V', 'B', 'V', '1', 0, 1, 4, 5,
+		'F', 'a', 'k', 'e', 's', 'p', 'o', 'o', 'f',
+		0x7F
+	}};
+}
 }
 
 int main() {
@@ -91,12 +99,20 @@ int main() {
 	Frame presenceRequest{p::presence_query, {}};
 	for (const auto& account : {test_account(1), test_account(2), test_account(3)})
 		presenceRequest.payload.insert(presenceRequest.payload.end(), account.begin(), account.end());
-	Frame audioFrame{p::audio, {1}};
+	Frame audioFrame = spoofed_versioned_audio();
 	gated.process(99, valid);
 	gated.process(99, Frame{p::join, {'r', 'e', 'd'}});
 	auto delivered = gated.process(client, audioFrame);
-	check(delivered.status == p::Status::ok && delivered.deliveries.size() == 1 &&
-		delivered.deliveries[0].recipient == 99, "authenticated client can route audio normally");
+	const std::string canonicalAccount = "0102030405060708090a0b0c0d0e0f10";
+	const auto* routedAudio = delivered.deliveries.size() == 1 ? &delivered.deliveries[0].frame.payload : nullptr;
+	check(delivered.status == p::Status::ok && routedAudio && delivered.deliveries[0].recipient == 99 &&
+		routedAudio->size() == 8 + 8 + canonicalAccount.size() * 2 + 1 &&
+		(*routedAudio)[8] == 'V' && (*routedAudio)[14] == canonicalAccount.size() && (*routedAudio)[15] == canonicalAccount.size() &&
+		std::string(routedAudio->begin() + 16, routedAudio->begin() + 16 + canonicalAccount.size()) == canonicalAccount &&
+		std::string(routedAudio->begin() + 16 + canonicalAccount.size(),
+			routedAudio->begin() + 16 + canonicalAccount.size() * 2) == canonicalAccount &&
+		routedAudio->back() == 0x7F,
+		"authenticated audio rewrites spoofed name and ID to the ticket account");
 	gated.process(100, make_auth_ticket_frame(key, 2000, 2));
 	auto presence = gated.process(client, presenceRequest);
 	const std::vector<std::uint8_t> expectedPresence = [] {

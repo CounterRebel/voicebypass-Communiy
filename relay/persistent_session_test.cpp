@@ -15,15 +15,17 @@ int main() {
 	Ticket ticket;
 	ticket.account_id.fill(5);
 	ticket.expires_at_unix = unix_time_now() + 60;
-	std::vector<std::uint8_t> bytes;
+	secure::Key account_transport{};
 	std::string error;
+	if (!secure::derive_account_transport_key(signing, ticket.account_id, account_transport, error)) return 1;
+	std::vector<std::uint8_t> bytes;
 	Server server;
 	if (!issue_ticket(signing, ticket, bytes, error) || !server.start(0, error)) {
 		std::fprintf(stderr, "test setup failed: %s\n", error.c_str());
 		return 1;
 	}
 	PersistentSession client;
-	if (!client.start("127.0.0.1", server.port(), bytes, GetTickCount64(), error)) return 1;
+	if (!client.start_with_account_key("127.0.0.1", server.port(), bytes, account_transport, GetTickCount64(), error)) return 1;
 	int failures = 0;
 	auto check = [&](bool ok, const char* text) {
 		std::printf("%s: %s\n", ok ? "PASS" : "FAIL", text);
@@ -49,6 +51,11 @@ int main() {
 	check(ok, "a later match uses the same authenticated session");
 	const auto port = server.port();
 	server.close();
+	secure::Key previous_signing = signing;
+	secure::Key rotated_signing{};
+	rotated_signing.fill(40);
+	secure::Key rotated_transport{};
+	if (!secure::derive_account_transport_key(rotated_signing, ticket.account_id, rotated_transport, error)) return 1;
 	std::vector<SessionEvent> disconnect_events;
 	bool disconnected = false;
 	for (int i = 0; ok && i < 1000; ++i) {
@@ -62,10 +69,15 @@ int main() {
 	std::vector<std::uint8_t> other_bytes;
 	std::vector<std::uint8_t> renewed;
 	ticket.expires_at_unix += 60;
+	signing = rotated_signing;
+	account_transport = rotated_transport;
+	SetEnvironmentVariableA("VIVOX_TICKET_KEY", ticket_service::hex_encode(signing.data(), signing.size()).c_str());
+	SetEnvironmentVariableA("VIVOX_TICKET_KEY_PREVIOUS",
+		ticket_service::hex_encode(previous_signing.data(), previous_signing.size()).c_str());
 	bool replacements = issue_ticket(signing, other, other_bytes, error) && issue_ticket(signing, ticket, renewed, error);
 	bool rejected_other = replacements && !client.update_ticket(other_bytes, error);
 	bool rejected_invalid = !client.update_ticket({1, 2}, error);
-	bool accepted = client.update_ticket(renewed, error);
+	bool accepted = client.update_account_credentials(renewed, account_transport, error);
 	check(disconnected && rejected_other && rejected_invalid && accepted,
 		"reconnect accepts a renewed ticket only for the original account");
 	ok = ok && disconnected && replacements && rejected_other && rejected_invalid && accepted &&
@@ -73,9 +85,12 @@ int main() {
 	check(ok && client.account_authenticated(), "relay restart reconnects, reauthenticates and rejoins the current match");
 	client.stop();
 	check(client.state() == PersistentSession::State::disconnected, "stop closes the session");
+	auto malformed = bytes;
+	malformed.pop_back();
+	bool rejected_format = !client.start("127.0.0.1", server.port(), malformed, GetTickCount64(), error);
 	auto invalid = bytes;
 	invalid.back() ^= 1;
-	bool rejected = client.start("127.0.0.1", server.port(), invalid, GetTickCount64(), error);
+	bool rejected = client.start_with_account_key("127.0.0.1", server.port(), invalid, account_transport, GetTickCount64(), error);
 	std::vector<SessionEvent> events;
 	bool auth_failure = false;
 	for (int i = 0; rejected && i < 3000; ++i) {
@@ -86,12 +101,20 @@ int main() {
 			break;
 		}
 	}
-	check(rejected && auth_failure && !client.account_authenticated(), "invalid account ticket fails closed and enters backoff");
+	check(rejected_format && rejected && auth_failure && !client.account_authenticated(),
+		"malformed ticket format is rejected before account parsing and invalid tickets fail closed");
 	client.stop();
+	Ticket expiredTicket = ticket;
+	expiredTicket.expires_at_unix = unix_time_now() - 1;
+	std::vector<std::uint8_t> expiredBytes;
+	bool expiredRejected = issue_ticket(signing, expiredTicket, expiredBytes, error) &&
+		!client.start("127.0.0.1", server.port(), expiredBytes, account_transport, GetTickCount64(), error) &&
+		client.state() == PersistentSession::State::disconnected;
+	check(expiredRejected, "expired isolated ticket is rejected by start before connecting");
 	secure::Key wrong{};
 	wrong.fill(88);
 	SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(wrong.data(), wrong.size()).c_str());
-	bool isolated = client.start("127.0.0.1", server.port(), renewed, transport, GetTickCount64(), error) &&
+	bool isolated = client.start("127.0.0.1", server.port(), renewed, account_transport, GetTickCount64(), error) &&
 		wait([&] { return client.account_authenticated(); });
 	check(isolated, "isolated session uses supplied key rather than unrelated global key");
 	const auto isolatedPort = server.port();
@@ -103,7 +126,9 @@ int main() {
 			break;
 		}
 	}
-	check(isolatedDisconnected && !client.update_ticket(renewed, error), "isolated credentials cannot be replaced during reconnect");
+	check(isolatedDisconnected && !client.update_ticket(renewed, error) &&
+		!client.update_account_credentials(renewed, account_transport, error),
+		"isolated credentials cannot be replaced during reconnect");
 	SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(transport.data(), transport.size()).c_str());
 	bool restarted = server.start(isolatedPort, error);
 	SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(wrong.data(), wrong.size()).c_str());
@@ -114,7 +139,7 @@ int main() {
 	shortTicket.expires_at_unix = unix_time_now() + 3;
 	std::vector<std::uint8_t> shortBytes;
 	bool shortStarted = issue_ticket(signing, shortTicket, shortBytes, error) &&
-		client.start("127.0.0.1", server.port(), shortBytes, transport, GetTickCount64(), error) &&
+		client.start("127.0.0.1", server.port(), shortBytes, account_transport, GetTickCount64(), error) &&
 		wait([&] { return client.account_authenticated(); });
 	bool expiredClosed = false;
 	const auto expiryDeadline = GetTickCount64() + 5000;
@@ -133,6 +158,7 @@ int main() {
 	server.close();
 	SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(transport.data(), transport.size()).c_str());
 	SetEnvironmentVariableA("VIVOX_TICKET_KEY", nullptr);
+	SetEnvironmentVariableA("VIVOX_TICKET_KEY_PREVIOUS", nullptr);
 	bool legacy = server.start(0, error) && client.start("127.0.0.1", server.port(), bytes, GetTickCount64(), error) &&
 		wait([&] { return client.state() == PersistentSession::State::ready; });
 	check(legacy && !client.account_authenticated(), "relay without account authentication is not reported as verified presence");

@@ -29,6 +29,11 @@ std::string expected_ticket;
 std::string expected_login_body = "grant_type=password&username=test-user&password=test-password";
 int exchange_count = 0;
 
+int set_environment_for_test(const char* name, const char* value) {
+	if (_putenv_s(name, value) != 0 || !SetEnvironmentVariableA(name, *value ? value : nullptr)) return 1;
+	return 0;
+}
+
 void check(bool value, const char* text) {
 	std::printf("%s: %s\n", value ? "PASS" : "FAIL", text);
 	if (!value) ++failures;
@@ -89,31 +94,84 @@ int main() {
 	std::wstring config_path;
 	stub_sdk::ConnectionConfig endpoint;
 	check(stub_sdk::connection_config_path(config_path, error) &&
-		_putenv_s("VIVOX_RELAY_HOST", "relay.example.org") == 0 && _putenv_s("VIVOX_RELAY_PORT", "12345") == 0 &&
-		ensure_relay_config(error) && resolve_presence_relay(endpoint, error) &&
-		endpoint.host == "relay.example.org" && endpoint.port == 12345,
-		"configuration migrates legacy per-user relay settings");
-	check(_putenv_s("VIVOX_RELAY_HOST", "other.example.org") == 0 && ensure_relay_config(error) &&
-		resolve_presence_relay(endpoint, error) && endpoint.host == "relay.example.org" && endpoint.port == 12345,
-		"existing configuration is preserved over later environment changes");
+		set_environment_for_test("VIVOX_RELAY_HOST", "Signed.Launcher.Example") == 0 &&
+		set_environment_for_test("VIVOX_RELAY_PORT", "23456") == 0 && ensure_relay_config(error) &&
+		resolve_presence_relay(endpoint, error) && endpoint.host == "Signed.Launcher.Example" && endpoint.port == 23456 &&
+		env_or("VIVOX_RELAY_HOST", "") == "Signed.Launcher.Example" && env_or("VIVOX_RELAY_PORT", "") == "23456",
+		"launcher-supplied relay host and port override the created file without rewriting the signed host");
+	check(WritePrivateProfileStringW(L"Connection", L"relay_host", L"relay.example.org", config_path.c_str()) &&
+		WritePrivateProfileStringW(L"Connection", L"relay_port", L"12345", config_path.c_str()) &&
+		set_environment_for_test("VIVOX_RELAY_HOST", "Signed.Other.Example") == 0 &&
+		set_environment_for_test("VIVOX_RELAY_PORT", "34567") == 0 && ensure_relay_config(error) &&
+		resolve_presence_relay(endpoint, error) && endpoint.host == "Signed.Other.Example" && endpoint.port == 34567,
+		"launcher overrides a persisted custom endpoint for both launch and presence paths");
+	stub_sdk::ConnectionConfig persisted_endpoint;
+	check(stub_sdk::read_connection_config(config_path, persisted_endpoint, error) &&
+		persisted_endpoint.host == "relay.example.org" && persisted_endpoint.port == 12345,
+		"launcher endpoint override does not rewrite the user's persisted custom endpoint");
 	check(WritePrivateProfileStringW(L"Connection", L"relay_port", L"invalid", config_path.c_str()) &&
 		!ensure_relay_config(error) && !resolve_presence_relay(endpoint, error),
-		"initialization and presence reject malformed configuration");
+		"malformed persisted configuration is rejected");
 	check(DeleteFileW(config_path.c_str()) != FALSE, "presence configuration fixture is removed");
-	check(_putenv_s("VIVOX_RELAY_HOST", "bad host") == 0 && !ensure_relay_config(error) &&
+	check(set_environment_for_test("VIVOX_RELAY_HOST", "bad host") == 0 && !ensure_relay_config(error) &&
 		GetFileAttributesW(config_path.c_str()) == INVALID_FILE_ATTRIBUTES,
-		"invalid legacy host does not create configuration");
-	check(_putenv_s("VIVOX_RELAY_HOST", "") == 0 && _putenv_s("VIVOX_RELAY_PORT", "70000") == 0 &&
+		"invalid launcher host does not create configuration");
+	check(set_environment_for_test("VIVOX_RELAY_HOST", "") == 0 && set_environment_for_test("VIVOX_RELAY_PORT", "") == 0 &&
+		WritePrivateProfileStringW(L"Connection", L"relay_host", L"relay.example.org", config_path.c_str()) &&
+		WritePrivateProfileStringW(L"Connection", L"relay_port", L"12345", config_path.c_str()) &&
+		ensure_relay_config(error) && resolve_presence_relay(endpoint, error) && endpoint.host == "relay.example.org" &&
+		env_or("VIVOX_RELAY_HOST", "") == "relay.example.org",
+		"persisted custom endpoint is used when the launcher supplies no override");
+	check(WritePrivateProfileStringW(nullptr, nullptr, nullptr, nullptr) &&
+		WritePrivateProfileStringW(L"Connection", L"relay_host", L"158.120.70.115", config_path.c_str()) &&
+		set_environment_for_test("VIVOX_RELAY_HOST", "") == 0 && set_environment_for_test("VIVOX_RELAY_PORT", "") == 0 &&
+		ensure_relay_config(error) && resolve_presence_relay(endpoint, error) &&
+		endpoint.host == "voice.ut4convergence.com" && endpoint.port == 12345,
+		"stale persisted numeric relay migrates separately when no launcher override is present");
+	check(DeleteFileW(config_path.c_str()) != FALSE, "relay configuration fixture is reset");
+	check(set_environment_for_test("VIVOX_RELAY_HOST", "") == 0 && set_environment_for_test("VIVOX_RELAY_PORT", "70000") == 0 &&
 		!ensure_relay_config(error) && GetFileAttributesW(config_path.c_str()) == INVALID_FILE_ATTRIBUTES,
-		"invalid legacy port does not create configuration");
-	check(_putenv_s("VIVOX_RELAY_PORT", "") == 0 && ensure_relay_config(error) &&
-		resolve_presence_relay(endpoint, error) && endpoint.host == "45.66.136.15" && endpoint.port == 52020,
-		"missing legacy settings use the deployed relay endpoint");
+		"invalid launcher port does not create configuration");
+	check(set_environment_for_test("VIVOX_RELAY_PORT", "") == 0 && ensure_relay_config(error) &&
+		resolve_presence_relay(endpoint, error) && endpoint.host == "voice.ut4convergence.com" && endpoint.port == 52020 &&
+		env_or("VIVOX_RELAY_HOST", "") == "voice.ut4convergence.com" &&
+		env_or("VIVOX_RELAY_PORT", "") == "52020",
+		"missing legacy settings use and apply the owned relay hostname");
 	check(DeleteFileW(config_path.c_str()) != FALSE, "default configuration fixture is removed");
 	error.clear();
 	expected_ticket.assign(voice_relay::Ticket::encoded_size, '\x11');
 	enrollment_response = "{\"ticket\":\"" + std::string(voice_relay::Ticket::encoded_size * 2, '1') +
 		"\",\"relay_key\":\"" + std::string(64, '2') + "\"}";
+	reset();
+	std::wstring resolved_ticket_host;
+	unsigned short resolved_ticket_port = 0;
+	check(_putenv_s("VIVOX_TICKET_HOST", "") == 0 &&
+		resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		resolved_ticket_host == L"voice.ut4convergence.com" && resolved_ticket_port == 443 && error.empty(),
+		"missing ticket-service host uses the owned HTTPS endpoint");
+	check(_putenv_s("VIVOX_TICKET_HOST", "45-66-136-15.SSLIP.IO") == 0 &&
+		resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		resolved_ticket_host == L"voice.ut4convergence.com" && resolved_ticket_port == 443 &&
+		env_or("VIVOX_TICKET_HOST", "") == "voice.ut4convergence.com",
+		"stale sslip ticket-service host is repaired before enrollment");
+	check(_putenv_s("VIVOX_TICKET_HOST", "158.120.70.115") == 0 &&
+		resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		resolved_ticket_host == L"voice.ut4convergence.com" && resolved_ticket_port == 443,
+		"numeric ticket-service host is repaired before enrollment");
+	error.clear();
+	check(_putenv_s("VIVOX_TICKET_HOST", "attacker.invalid") == 0 &&
+		!resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		error == "VIVOX_TICKET_HOST must be voice.ut4convergence.com",
+		"unknown ticket-service host overrides are rejected");
+	error.clear();
+	check(_putenv_s("VIVOX_TICKET_HOST", "voice.ut4convergence.com") == 0 &&
+		_putenv_s("VIVOX_TICKET_PORT", "444") == 0 &&
+		!resolve_ticket_service(resolved_ticket_host, resolved_ticket_port, error) &&
+		error == "VIVOX_TICKET_PORT must be 443 for voice.ut4convergence.com",
+		"non-HTTPS ticket-service port overrides are rejected");
+	check(_putenv_s("VIVOX_TICKET_PORT", "443") == 0,
+		"owned ticket-service endpoint is configured for legacy helper tests");
+	error.clear();
 	reset();
 	check(refresh_login(L"test.invalid", "Basic test", error), "automatic refresh renews both voice and game credentials");
 	check(calls == std::vector<std::string>{"login", "enrollment-code", "enroll", "game-code"},

@@ -1,7 +1,10 @@
 UT4 VOICE SERVER - AUTOMATIC DEPLOYMENT
 
-Use this package INSTEAD OF Contabo-Relay or Contabo-TicketService.
-Install on the existing VPS, 45.66.136.15. No key entry is requested.
+This source-built package is for the current account-bound community client.
+Use it INSTEAD OF the legacy Contabo-Relay or Contabo-TicketService packages;
+do not mix package generations. Configure `voice.ut4convergence.com` to resolve
+to this VPS before installing. No key entry is requested; the installer creates
+and protects the relay and ticket signing credentials locally.
 
 1. Extract this complete folder on the VPS Desktop.
 2. Open PowerShell as Administrator. Paste this ONE line:
@@ -11,9 +14,11 @@ Set-ExecutionPolicy -Scope Process Bypass -Force; & "$env:USERPROFILE\Desktop\UT
 The installer generates two independent random credentials, keeps them in
 an administrator/SYSTEM-only ProgramData folder, and preserves them on reruns.
 It starts the encrypted relay (TCP 52020), loopback ticket service (8743),
-and Caddy HTTPS proxy (TCP 443) as automatic startup tasks. Caddy is downloaded
-with SHA512 verification against the release checksum file. Certificate
-issuance uses TLS-ALPN on 443; no inbound 80 rule is required.
+and Caddy HTTPS proxy (TCP 443) as automatic startup tasks. Relay and ticket
+keys rotate every 30 days with a 48-hour compatibility window. Logs are cleared
+every 48 hours by briefly restarting the services. Caddy is downloaded with
+SHA512 verification against the release checksum file. Certificate issuance
+uses TLS-ALPN on 443; no inbound 80 rule is required.
 
 Keep the Contabo ACCEPT TCP 443 and TCP 52020 rules ABOVE the DROP rule.
 Do not expose TCP 8743. Keep your existing RDP rules.
@@ -24,7 +29,7 @@ TLS and routing, not a real account login. If verification fails, inspect logs
 in C:\ProgramData\UT4VoiceServer and paste only the error output, not key files.
 
 Then test from the GAMING PC:
-Test-NetConnection 45.66.136.15 -Port 52020
+Test-NetConnection voice.ut4convergence.com -Port 52020
 
 CONVERGENCE BANS (voice-bans.txt, on the VPS, in PowerShell as Administrator)
 
@@ -48,13 +53,44 @@ UT4, UT4 hubs, and the master server are not banned. Bans are preserved when the
 installer is rerun. Missing or invalid ban files prevent the relay from starting
 and make the ticket service fail closed. Account IDs and logs should be kept private.
 
-Use the UPDATED UT4VoiceClient-GUI.zip on every gaming PC. The old client DLL
-and old manual-key installers do not support this automatic credential cache.
-The updated GUI installs the SDK and overlay, configures endpoints, and starts
-account setup. Successful account enrollment provisions the transport key and
-signed ticket over HTTPS and protects them with CurrentUser DPAPI. Players
-never type a relay key or server address. They still enter their UT4 account
-login in the masked setup helper and repeat enrollment when tickets expire.
+Use a community client built for account-bound enrollment on every gaming PC.
+Legacy client DLLs, manual-key installers, and ticket-only server packages do
+not support this protocol. The current client obtains its signed ticket and
+per-account transport credential over HTTPS from
+`https://voice.ut4convergence.com/enroll`, and protects them with CurrentUser
+DPAPI. Players do not enter a relay key or server address. Both relay and
+ticket service must be built from a compatible source revision and share the
+matching server-side signing/derivation configuration; local package builds do
+not certify compatibility with a separately installed or live server.
+
+OPTIONAL VERIFIED TEAM ROUTING (EXPERIMENTAL)
+
+The default relay retains cooperative client-declared team routing. To enable
+authenticated observer routing, enroll a dedicated observer UT4 account, then
+pass its 32-hex account ID and a listener port when installing. The observer
+account must have its own valid ticket/transport credential; use a separate
+Windows account for it so its DPAPI cache is not shared with a player. Example
+for an observer reachable at 203.0.113.25:
+
+& ".\\Install-VoiceServer.ps1" -ObserverPort 52021 -ObserverAccountId ACCOUNT_ID `
+  -ObserverBindAddress 0.0.0.0 -ObserverRemoteAddress 203.0.113.25
+
+The installer restricts the Windows firewall rule to that observer source IP.
+The VPS/cloud firewall must likewise allow TCP 52021 only from the observer.
+Leave the default loopback bind if the observer runs on the server. On the
+observer PC, use the bundled observer_client.exe with a running UT4 process ID
+and Get-UT4RosterSnapshot.ps1 beside it. The observer's account-bound ticket
+must be refreshed through voice_login.exe if it expires before a reconnect.
+The tool requires an explicit VIVOX_OBSERVER_ACKNOWLEDGE_DIAGNOSTIC_SOURCE=1 setting because the sampler reads
+version-pinned game memory rather than a supported API. For example, after
+installing the observer account credentials under that dedicated Windows user:
+
+$env:VIVOX_OBSERVER_ACKNOWLEDGE_DIAGNOSTIC_SOURCE='1'
+.\\observer_client.exe voice.ut4convergence.com 52021 GAME_PROCESS_ID
+
+Red/blue audio fails closed until a fresh authenticated roster arrives. Disable
+with -DisableObserver; do not simply omit the arguments on a rerun, because
+existing observer settings are preserved.
 
 Do not distribute this as live until real account enrollment and in-game
 voice have been verified. The installer cannot be tested against your VPS

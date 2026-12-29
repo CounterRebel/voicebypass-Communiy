@@ -4,6 +4,8 @@
 #include "framing.h"
 #include "ticket.h"
 #include "ban_list.h"
+#include "verified_roster.h"
+#include "../ticket_service/text_util.h"
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -43,12 +45,19 @@ enum class Status : std::uint8_t {
 	not_joined = 4,
 	invalid_payload = 5,
 	unknown_command = 6,
-	unauthenticated = 7
+	unauthenticated = 7,
+	team_unverified = 8
 };
+
+inline bool valid_reply_status(std::uint8_t command, std::uint8_t status) {
+	return status <= static_cast<std::uint8_t>(Status::unauthenticated) ||
+		(command == audio && status == static_cast<std::uint8_t>(Status::team_unverified));
+}
 
 struct Delivery {
 	ClientId recipient;
 	Frame frame;
+	ClientId verified_sender = 0;
 };
 
 struct Outcome {
@@ -80,6 +89,48 @@ public:
 		return it == authenticated_.end() ? nullptr : &it->second;
 	}
 
+	// The caller owns the roster and must serialize updates with process().
+	// Never connect player-controlled input to this interface.
+	void enable_verified_team_routing(const VerifiedRoster& roster, std::function<std::uint64_t()> monotonic_clock) {
+		if (!auth_required_ || verified_roster_ || !monotonic_clock)
+			throw std::logic_error("verified routing requires ticket authentication and a monotonic clock");
+		verified_clock_ = std::move(monotonic_clock);
+		verified_roster_ = &roster;
+	}
+
+	// Production instances opting into observer routing call this before
+	// accepting clients. Until an authenticated roster is attached, team-bearing
+	// payloads fail closed instead of trusting client-declared team state.
+	void require_verified_team_routing() { require_verified_team_routing_ = true; }
+
+	struct QueuedAudioGuard {
+		ClientId sender;
+		ClientId recipient;
+		std::uint8_t color;
+		std::uint64_t roster_generation;
+		std::uint64_t state_generation;
+	};
+
+	QueuedAudioGuard audio_guard(ClientId sender, ClientId recipient, std::uint8_t color) const {
+		if (!verified_roster_) throw std::logic_error("verified routing is not enabled");
+		return {sender, recipient, color, verified_roster_->generation(), state_generation_};
+	}
+
+	bool audio_guard_current(const QueuedAudioGuard& guard) {
+		if (!verified_roster_ || guard.state_generation != state_generation_ ||
+			guard.roster_generation != verified_roster_->generation()) return false;
+		const auto* sender = account_id(guard.sender);
+		const auto* recipient = account_id(guard.recipient);
+		const auto now = verified_clock_();
+		const auto unix_now = clock_();
+		return sender && recipient && ticket_current(guard.sender, unix_now) &&
+			ticket_current(guard.recipient, unix_now) &&
+			routing_.in_channel(guard.sender, verified_roster_->room()) &&
+			routing_.in_channel(guard.recipient, verified_roster_->room()) &&
+			verified_roster_->color(*sender, now) == guard.color &&
+			verified_roster_->color(*recipient, now) == guard.color && guard.color != 0;
+	}
+
 	Outcome process(ClientId client, const Frame& frame) {
 		if (client == 0) return {Status::invalid_client, {}};
 		if (frame.type == auth_ticket) {
@@ -93,7 +144,9 @@ public:
 				return acknowledge(client, frame.type, Status::invalid_payload);
 			if (bans_.find(account_id) != bans_.end())
 				return acknowledge(client, frame.type, Status::unauthenticated);
+			advance_state_generation();
 			authenticated_[client] = account_id;
+			ticket_expirations_[client] = detail::read_be64(frame.payload.data() + 1 + Ticket::account_id_size);
 			return acknowledge(client, frame.type, Status::ok);
 		}
 		if (auth_required_ && authenticated_.find(client) == authenticated_.end())
@@ -132,6 +185,7 @@ public:
 			Status status = convert(routing_.join(client, channel));
 			Outcome outcome = acknowledge(client, frame.type, status);
 			if (status == Status::ok && !same_channel) {
+				advance_state_generation();
 				colors_.erase(client);
 				if (previous.result == Result::ok) append_departures(outcome, client, previous.recipients);
 			}
@@ -166,19 +220,66 @@ public:
 		if (frame.type == audio) {
 			if (frame.payload.empty() || frame.payload.size() > max_audio_length)
 				return acknowledge(client, frame.type, Status::invalid_payload);
-			Route route = routing_.route(client, frame.payload.size());
+			const bool versioned = frame.payload.size() >= 8 && frame.payload[0] == 'V' &&
+				frame.payload[1] == 'B' && frame.payload[2] == 'V' && frame.payload[3] == '1';
+			std::vector<std::uint8_t> routedPayload = frame.payload;
+			if (auth_required_) {
+				if (!versioned) return acknowledge(client, frame.type, Status::invalid_payload);
+				const std::size_t nameLength = frame.payload[6];
+				const std::size_t idLength = frame.payload[7];
+				const std::size_t identityOffset = 8 + nameLength + idLength;
+				if (nameLength >= 64 || idLength >= 40 || identityOffset >= frame.payload.size())
+					return acknowledge(client, frame.type, Status::invalid_payload);
+				const auto authenticated = authenticated_.find(client);
+				if (authenticated == authenticated_.end())
+					return acknowledge(client, frame.type, Status::unauthenticated);
+				const std::string accountIdentity = ticket_service::hex_encode(
+					authenticated->second.data(), authenticated->second.size());
+				routedPayload.clear();
+				routedPayload.reserve(8 + accountIdentity.size() * 2 + frame.payload.size() - identityOffset);
+				routedPayload.insert(routedPayload.end(), frame.payload.begin(), frame.payload.begin() + 8);
+				routedPayload[6] = static_cast<std::uint8_t>(accountIdentity.size());
+				routedPayload[7] = static_cast<std::uint8_t>(accountIdentity.size());
+				routedPayload.insert(routedPayload.end(), accountIdentity.begin(), accountIdentity.end());
+				routedPayload.insert(routedPayload.end(), accountIdentity.begin(), accountIdentity.end());
+				routedPayload.insert(routedPayload.end(), frame.payload.begin() + identityOffset, frame.payload.end());
+			}
+			if (routedPayload.size() > max_audio_length)
+				return acknowledge(client, frame.type, Status::invalid_payload);
+			Route route = routing_.route(client, routedPayload.size());
 			if (route.result != Result::ok) return acknowledge(client, frame.type, convert(route.result));
 			Frame forwarded;
 			forwarded.type = audio_delivery;
-			forwarded.payload.reserve(sender_id_size + frame.payload.size());
+			forwarded.payload.reserve(sender_id_size + routedPayload.size());
 			for (int shift = 56; shift >= 0; shift -= 8)
 				forwarded.payload.push_back(static_cast<std::uint8_t>(client >> shift));
-			forwarded.payload.insert(forwarded.payload.end(), frame.payload.begin(), frame.payload.end());
+			forwarded.payload.insert(forwarded.payload.end(), routedPayload.begin(), routedPayload.end());
 			Outcome outcome{Status::ok, {}};
 			outcome.deliveries.reserve(route.recipients.size());
-			const bool versioned = frame.payload.size() > 8 && frame.payload[0] == 'V' &&
-				frame.payload[1] == 'B' && frame.payload[2] == 'V' && frame.payload[3] == '1';
-			const std::uint8_t senderColor = versioned && frame.payload[4] <= 2 ? frame.payload[4] : color_unknown;
+const std::uint8_t senderColor = versioned && routedPayload[4] <= 2 ? routedPayload[4] : color_unknown;
+if (verified_roster_) {
+	if (!versioned || (senderColor != 1 && senderColor != 2))
+		return acknowledge(client, frame.type, Status::invalid_payload);
+	const std::uint64_t now = verified_clock_();
+	const std::uint64_t unix_now = clock_();
+	if (!ticket_current(client, unix_now))
+		return acknowledge(client, frame.type, Status::unauthenticated);
+	const AccountId* sender_account = account_id(client);
+	if (!sender_account || !routing_.in_channel(client, verified_roster_->room()))
+		return acknowledge(client, frame.type, Status::team_unverified);
+	const std::uint8_t observed_color = verified_roster_->color(*sender_account, now);
+	if (observed_color == 0) return acknowledge(client, frame.type, Status::team_unverified);
+	forwarded.payload[sender_id_size + 4] = observed_color;
+	for (ClientId recipient : route.recipients) {
+		const AccountId* recipient_account = account_id(recipient);
+		if (recipient_account && ticket_current(recipient, unix_now) &&
+			verified_roster_->color(*recipient_account, now) == observed_color)
+			outcome.deliveries.push_back({recipient, forwarded, client});
+	}
+	return outcome;
+}
+if (require_verified_team_routing_ && versioned)
+	return acknowledge(client, frame.type, Status::team_unverified);
 			if (versioned) colors_[client] = senderColor;
 			for (ClientId recipient : route.recipients) {
 				if (versioned) {
@@ -202,17 +303,36 @@ public:
 
 	Outcome disconnect(ClientId client) {
 		Outcome outcome = leave_room(client);
+		advance_state_generation();
 		authenticated_.erase(client);
+		ticket_expirations_.erase(client);
 		return outcome;
 	}
 
 private:
+	void advance_state_generation() {
+		if (!verified_roster_) return;
+		if (state_generation_ == UINT64_MAX) throw std::overflow_error("routing generation exhausted");
+		++state_generation_;
+	}
+
+	bool ticket_current(ClientId client, std::uint64_t unix_now) {
+		auto it = ticket_expirations_.find(client);
+		if (it == ticket_expirations_.end()) return false;
+		if (it->second > unix_now) return true;
+		ticket_expirations_.erase(it);
+		return false;
+	}
+
 	Outcome leave_room(ClientId client) {
 		Route previous = routing_.route(client, 1);
 		Outcome outcome{convert(routing_.leave(client)), {}};
 		colors_.erase(client);
 		names_.erase(client);
-		if (outcome.status == Status::ok) append_departures(outcome, client, previous.recipients);
+		if (outcome.status == Status::ok) {
+			advance_state_generation();
+			append_departures(outcome, client, previous.recipients);
+		}
 		return outcome;
 	}
 
@@ -243,6 +363,7 @@ private:
 	Routing routing_;
 	std::unordered_map<ClientId, std::uint8_t> colors_;
 	std::unordered_map<ClientId, std::string> names_;
+	bool require_verified_team_routing_ = false;
 	secure::Key ticket_key_{};
 	secure::Key previous_ticket_key_{};
 	bool has_previous_ticket_key_ = false;
@@ -250,6 +371,10 @@ private:
 	bool auth_required_ = false;
 	BanList bans_;
 	std::unordered_map<ClientId, std::array<std::uint8_t, Ticket::account_id_size>> authenticated_;
+	std::unordered_map<ClientId, std::uint64_t> ticket_expirations_;
+	const VerifiedRoster* verified_roster_ = nullptr;
+	std::function<std::uint64_t()> verified_clock_;
+	std::uint64_t state_generation_ = 0;
 };
 
 } // namespace protocol

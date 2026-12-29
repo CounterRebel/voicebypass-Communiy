@@ -28,8 +28,8 @@ status; the caller must restrict queries to its actual friends. Join, leave,
 ticket authentication, heartbeat and errors receive type 0x80 with two
 payload bytes: the original command and status (0 success, 1 invalid
 client, 2 invalid channel, 3 capacity, 4 not joined, 5 invalid payload,
-6 unknown command, 7 unauthenticated). Leaving a room clears match
-membership, name and team state, but retains account authentication until the
+6 unknown command, 7 unauthenticated, and 8 team_unverified (audio only).
+Leaving a room clears match membership, name and team state, but retains account authentication until the
 connection closes. An unjoined client cannot send audio. The game-side audio
 bridge uses persistent_session.h to keep one authenticated relay connection
 while the Vivox SDK is initialized and joins or leaves rooms independently.
@@ -39,15 +39,24 @@ team-color updates have no reply. Audio produces one type-0x81 delivery per elig
 member, containing an 8-byte big-endian sender ID followed by the unchanged
 audio bytes. Versioned VBV1 audio also carries the sender's declared team color.
 Yellow reaches every member of the room; red/blue reaches recipients declaring
-the same color, and unknown declarations are filtered. These are cooperative
-routing hints, not access control: clients choose their own room and color,
-can impersonate another team or claim yellow, and unversioned audio is not
-team-filtered. Account tickets verify identity, not current match, team, or
-mode. Do not rely on this relay for team voice confidentiality. A secure fix
-requires an authoritative game-server source binding authenticated accounts to
-current match, mode, and team, including changes and disconnects. No such
-source is connected to this relay. Packet metadata refreshes the sender's
-color for mid-match team switches. Type 0x82 contains exactly the
+the same color, and unknown declarations are filtered. By default these are
+cooperative routing hints, not access control: clients choose their own room and
+color, can impersonate another team or claim yellow, and unversioned audio is
+not team-filtered. Account tickets verify identity, not current match, team, or
+mode. Optional observer mode (configured with VIVOX_OBSERVER_PORT and
+VIVOX_OBSERVER_ACCOUNT_ID) replaces client-declared red/blue routing with a
+fresh authenticated roster. In that mode, red/blue frames fail closed with
+team_unverified until an authenticated observer provides a current roster; the
+server revokes stale snapshots and already-queued team audio. The observer
+samples a live UT4 process using Get-UT4RosterSnapshot.ps1, which is an
+experimental memory reader pinned to supported game hashes/offsets, not an
+official API. Enabling it is an explicit operator trust decision; a game update
+may invalidate its assumptions. Use a dedicated UT4 account and Windows user
+for observer enrollment (the ticket cache is per-user DPAPI). The observer
+account ID configured on the server must have its own valid account-bound
+client ticket. Without observer mode the prior cooperative behavior is
+preserved. Do not rely on either mode for confidential information. Packet
+metadata refreshes the sender's color for cooperative mid-match team switches. Type 0x82 contains exactly the
 8-byte big-endian ID of a sender who
 left, changed channels, or disconnected; it is sent to the other members of
 their former channel after previously queued audio. A same-channel join or
@@ -95,10 +104,15 @@ accepts an optional previous ticket-signing key (VIVOX_TICKET_KEY_PREVIOUS)
 and falls back to it when the current key fails verification; ticket
 verification is stateless so this needs no wire-format change. Operators
 rotate both keys with dist/UT4VoiceServer-Automatic/Rotate-VoiceServerKeys.ps1,
-which keeps the previous keys valid until a later -Finalize run.
+which keeps the previous keys valid until a later -Finalize run. The automatic
+server installer schedules rotation every 30 days with a 48-hour compatibility
+grace period, then finalizes the previous keys. It also schedules log cleanup
+every 48 hours; cleanup stops only the installed relay, ticket-service, and
+Caddy processes, clears their log files, and restarts previously running tasks.
+The installer copies these scripts from its source-matched package.
 
-ticket.h defines a per-account authentication ticket that is independent of
-the shared transport key: a 57-byte structure of version, 16-byte account ID,
+ticket.h defines a per-account authentication ticket independent of the shared
+transport key: a 57-byte structure of version, 16-byte account ID,
 8-byte big-endian expiry (Unix seconds), and a 32-byte HMAC-SHA-256 signature
 over the preceding bytes, keyed by a separate ticket-signing key. issue_ticket
 mints a ticket and is meant to be called only by a trusted, separate
@@ -125,7 +139,11 @@ only IDs obtained from their authenticated friend list.
 
 Use dist\UT4VoiceServer-Automatic\Install-VoiceServer.ps1 for deployment.
 It generates two independent keys without prompts, shares the signing key
-only between issuer and verifier, and starts both services plus Caddy.
+only between issuer and verifier, and starts both services plus Caddy. Optional
+verified team routing uses VIVOX_OBSERVER_PORT and VIVOX_OBSERVER_ACCOUNT_ID;
+see the deployment INSTALL.txt for the dedicated observer-client setup and
+explicit memory-reader trust acknowledgement. The observer listener defaults
+to loopback; a remote binding requires a source-IP-restricted firewall rule.
 After successful HTTPS enrollment, voice_login saves the transport key in a
 CurrentUser-DPAPI file, relay-ticket.bin.transport-key. The client loads it
 before a legacy environment key, then still presents its signed account

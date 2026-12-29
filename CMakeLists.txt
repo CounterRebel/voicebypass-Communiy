@@ -12,7 +12,7 @@ add_library(voicebypass SHARED
     version.def)
 target_include_directories(voicebypass PRIVATE third_party/MinHook/include third_party/MinHook/src)
 target_compile_definitions(voicebypass PRIVATE _WIN32_WINNT=0x0601 _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(voicebypass PRIVATE d3d11 dxgi)
+target_link_libraries(voicebypass PRIVATE d3d11 dxgi advapi32)
 set_target_properties(voicebypass PROPERTIES OUTPUT_NAME version PREFIX "")
 
 add_executable(voice_login tools/voice_login.cpp)
@@ -26,8 +26,36 @@ endif()
 set_target_properties(voice_client_gui_installer PROPERTIES OUTPUT_NAME UT4VoiceClient-GUI-Installer)
 add_executable(relay_server relay/server.cpp)
 add_executable(ticket_service ticket_service/main.cpp)
+add_executable(observer_client tools/observer_client.cpp)
+target_link_libraries(observer_client PRIVATE ws2_32 bcrypt crypt32)
 
 enable_testing()
+add_executable(verified_routing_test relay/verified_routing_test.cpp)
+target_link_libraries(verified_routing_test PRIVATE bcrypt)
+add_test(NAME verified_routing_test COMMAND verified_routing_test)
+add_executable(observer_snapshot_test relay/observer_snapshot_test.cpp)
+target_link_libraries(observer_snapshot_test PRIVATE bcrypt)
+add_test(NAME observer_snapshot_test COMMAND observer_snapshot_test)
+add_executable(observer_transport_test relay/observer_transport_test.cpp)
+target_compile_definitions(observer_transport_test PRIVATE VOICE_RELAY_TESTING)
+target_link_libraries(observer_transport_test PRIVATE ws2_32 bcrypt crypt32)
+add_test(NAME observer_transport_test COMMAND observer_transport_test)
+add_executable(verified_wire_test relay/verified_wire_test.cpp)
+target_compile_definitions(verified_wire_test PRIVATE VOICE_RELAY_TESTING)
+target_link_libraries(verified_wire_test PRIVATE ws2_32 bcrypt crypt32)
+add_test(NAME verified_wire_test COMMAND verified_wire_test)
+add_executable(observer_production_test relay/observer_production_test.cpp)
+target_link_libraries(observer_production_test PRIVATE ws2_32 bcrypt crypt32)
+add_test(NAME observer_production_test COMMAND observer_production_test)
+add_test(NAME observer_installer_decision_test COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass
+    -File "${CMAKE_CURRENT_SOURCE_DIR}/tools/Test-ObserverInstallerDecision.ps1")
+add_test(NAME standalone_voice_launch_test COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass
+    -File "${CMAKE_CURRENT_SOURCE_DIR}/tools/Test-VoiceLaunch.ps1")
+add_test(NAME standalone_voice_environment_test COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass
+    -File "${CMAKE_CURRENT_SOURCE_DIR}/tools/Test-StandaloneVoiceEnvironment.ps1"
+    -OutputPath "${CMAKE_CURRENT_BINARY_DIR}/standalone-voice-env-check.json")
+add_test(NAME voice_client_package_contract_test COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass
+    -File "${CMAKE_CURRENT_SOURCE_DIR}/tools/Test-VoiceClientPackageContract.ps1")
 add_test(NAME proxy_no_probe_test COMMAND ${CMAKE_COMMAND}
     "-DPROXY_FILE=$<TARGET_FILE:voicebypass>" "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_proxy_no_probe.cmake")

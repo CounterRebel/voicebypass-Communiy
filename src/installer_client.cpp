@@ -15,9 +15,8 @@
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "ole32.lib")
 
-// Baked-in relay server address. Update these two lines and rebuild if the
-// relay ever moves to a different VPS/IP.
-#define RELAY_HOST "45.66.136.15"
+// The relay follows this owned hostname, so DNS can move it without rebuilding clients.
+#define RELAY_HOST "voice.ut4convergence.com"
 #define RELAY_PORT "52020"
 
 void log_msg(const char* fmt, ...) {

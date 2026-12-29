@@ -19,7 +19,10 @@ public:
 
 	bool start(const std::string& host, std::uint16_t port, const std::vector<std::uint8_t>& ticket,
 		std::uint64_t now, std::string& error) {
-		if (host.empty() || !port || ticket.empty()) { error = "relay host, port and account ticket are required"; return false; }
+		if (host.empty() || !port || ticket.size() != Ticket::encoded_size || ticket[0] != Ticket::version) {
+			error = "relay host, port and a valid account ticket are required";
+			return false;
+		}
 		stop();
 		host_ = host;
 		port_ = port;
@@ -29,14 +32,22 @@ public:
 		return true;
 	}
 
+	bool start_with_account_key(const std::string& host, std::uint16_t port,
+		const std::vector<std::uint8_t>& ticket, const secure::Key& key, std::uint64_t now, std::string& error) {
+		if (!start(host, port, ticket, now, error)) return false;
+		key_ = key;
+		has_key_ = true;
+		return true;
+	}
+
 	bool start(const std::string& host, std::uint16_t port, const std::vector<std::uint8_t>& ticket,
 		const secure::Key& key, std::uint64_t now, std::string& error) {
 		if (ticket.size() != Ticket::encoded_size || ticket[0] != Ticket::version ||
 			detail::read_be64(ticket.data() + 1 + Ticket::account_id_size) <= unix_time_now()) {
-			error = "invalid or expired session ticket"; return false;
+			error = "invalid or expired session ticket";
+			return false;
 		}
-		if (!start(host, port, ticket, now, error)) return false;
-		key_ = key;
+		if (!start_with_account_key(host, port, ticket, key, now, error)) return false;
 		isolated_ = true;
 		return true;
 	}
@@ -45,6 +56,7 @@ public:
 		session_.close();
 		SecureZeroMemory(key_.data(), key_.size());
 		isolated_ = false;
+		has_key_ = false;
 		if (!ticket_.empty()) SecureZeroMemory(ticket_.data(), ticket_.size());
 		ticket_.clear();
 		desired_room_.clear();
@@ -62,20 +74,12 @@ public:
 	}
 
 	bool update_ticket(const std::vector<std::uint8_t>& ticket, std::string& error) {
-		if (isolated_) { error = "session credentials cannot be replaced"; return false; }
-		if (state_ != State::backoff) { error = "ticket can only be updated while reconnecting"; return false; }
-		if (ticket_.size() != Ticket::encoded_size || ticket.size() != Ticket::encoded_size ||
-			ticket_[0] != Ticket::version || ticket[0] != Ticket::version) {
-			error = "invalid cached ticket format"; return false;
-		}
-		if (!std::equal(ticket_.begin() + 1, ticket_.begin() + 1 + Ticket::account_id_size, ticket.begin() + 1)) {
-			error = "cached ticket belongs to a different account; restart the game after changing accounts"; return false;
-		}
-		if (ticket_ != ticket) {
-			SecureZeroMemory(ticket_.data(), ticket_.size());
-			ticket_ = ticket;
-		}
-		return true;
+		return update_credentials(ticket, nullptr, error);
+	}
+
+	bool update_account_credentials(const std::vector<std::uint8_t>& ticket, const secure::Key& key,
+		std::string& error) {
+		return update_credentials(ticket, &key, error);
 	}
 
 	State state() const { return state_; }
@@ -98,8 +102,11 @@ public:
 		}
 		if (state_ == State::backoff) {
 			if (now < retry_at_) return true;
+			secure::AccountId account_id{};
+			std::copy_n(ticket_.begin() + 1, account_id.size(), account_id.begin());
+			session_.bind_account(account_id);
 			session_.enable_key_rotation(use_key_rotation_);
-			if (!(isolated_ ? session_.connect(host_, port_, key_, error) : session_.connect(host_, port_, error)))
+			if (!(has_key_ ? session_.connect(host_, port_, key_, error) : session_.connect(host_, port_, error)))
 				return retry(now, error);
 			state_ = State::connecting;
 			deadline_ = now + operation_timeout_ms;
@@ -166,6 +173,28 @@ public:
 	}
 
 private:
+	bool update_credentials(const std::vector<std::uint8_t>& ticket, const secure::Key* key, std::string& error) {
+		if (isolated_) { error = "session credentials cannot be replaced"; return false; }
+		if (state_ != State::backoff) { error = "credentials can only be updated while reconnecting"; return false; }
+		if (ticket_.size() != Ticket::encoded_size || ticket.size() != Ticket::encoded_size ||
+			ticket_[0] != Ticket::version || ticket[0] != Ticket::version) {
+			error = "invalid cached ticket format"; return false;
+		}
+		if (!std::equal(ticket_.begin() + 1, ticket_.begin() + 1 + Ticket::account_id_size, ticket.begin() + 1)) {
+			error = "cached ticket belongs to a different account; restart the game after changing accounts"; return false;
+		}
+		if (ticket_ != ticket) {
+			SecureZeroMemory(ticket_.data(), ticket_.size());
+			ticket_ = ticket;
+		}
+		if (key) {
+			SecureZeroMemory(key_.data(), key_.size());
+			key_ = *key;
+			has_key_ = true;
+		}
+		return true;
+	}
+
 	bool retry(std::uint64_t now, std::string& error) {
 		session_.close();
 		if (!use_key_rotation_ && (error.find("relay closed") != std::string::npos ||
@@ -189,6 +218,7 @@ private:
 	std::vector<std::uint8_t> ticket_;
 	secure::Key key_{};
 	bool isolated_ = false;
+	bool has_key_ = false;
 	std::uint64_t deadline_ = 0;
 	std::uint64_t heartbeat_deadline_ = 0;
 	std::uint64_t membership_deadline_ = 0;

@@ -41,21 +41,25 @@ several critical usability fixes:
 - UT4's **Voice Chat** checkbox remains the authoritative in-game global control.
   Clearing it stops outgoing capture and silences all incoming players; checking
   it again restarts audio without requiring a game restart.
-- Match-room and team-color routing uses client-declared state for cooperating
-  clients; it does not enforce team confidentiality against modified clients.
+- Match-room and team-color routing defaults to cooperative client-declared state.
+  An optional authenticated observer mode verifies team membership against a
+  live UT4 roster and fails closed for red/blue audio when no fresh roster exists;
+  it is experimental and depends on an explicitly trusted, build-pinned memory
+  snapshot reader.
 - In-game per-player mute is supported through the Vivox-compatible request
   path; the participant-mute request now succeeds and suppresses only that
   player's playback locally.
 - The relay supports channel membership, voice routing, participant departure
   handling, and authenticated session lifecycle management.
-- The relay client and server perform mutual authentication with a 256-bit
-  pre-shared key.
+- The relay validates signed account tickets and uses per-account transport
+  credentials; server signing and derivation keys remain server-side.
 - Relay traffic is encrypted and tamper-protected with AES-256-GCM.
 - Each direction uses separate keys and strictly increasing sequence numbers.
   Replayed or out-of-order frames are rejected.
 - Audio capture, Opus encoding/decoding, playback, and relay integration have
   been tested through the project test targets.
-- The security unit tests and socket integration tests pass.
+- The security, socket integration, verified-routing, and observer transport
+  tests are registered in the source CMake suite.
 - Separate player and relay-host packages are available under
   `session-state/files/`.
 - A relay host with a directly reachable TCP port is live, operated by the
@@ -90,20 +94,27 @@ The detailed installation instructions are in the package `README.txt` files.
 
 ## Security model
 
-The relay does not accept application traffic until the client and server have
-completed a challenge-response handshake using `VIVOX_RELAY_KEY`. After that,
-all relay frames use AES-256-GCM with direction-specific keys, authenticated
-metadata, sequence numbers, tamper detection, and replay rejection.
+The relay accepts a connection only after validating the client's signed,
+account-bound ticket and completing the account-bound transport handshake.
+Enrollment redeems a one-time UT4 exchange code, verifies the account with the
+master server, signs a short-lived ticket, and provisions a per-account relay
+transport credential. Relay frames use AES-256-GCM with direction-specific
+keys, authenticated metadata, sequence numbers, tamper detection, and replay
+rejection.
 
-The relay key is a shared secret for the test group. It is not a UT4 account
-password and must not be committed to source control, posted publicly, or sent
-through an unsecured channel. If the key is exposed, generate a new one and
-restart the relay and all clients.
+The relay and ticket signing keys are server-only secrets. Keep them in the
+server's protected credential directory; never commit, publish, or distribute
+them to clients. Clients receive only their own account-bound credential and
+short-lived signed ticket through enrollment, stored locally with CurrentUser
+DPAPI protection.
 
-Team and match claims are not verified by the relay. Account authentication
-proves neither match membership nor team, and a modified client can listen to
-another team's audio. Do not use team voice for confidential information.
-See `relay\README.txt` for the missing trusted game-server authority.
+By default, team and match claims remain cooperative and are not verified by
+the relay. Optional observer mode adds a separate authenticated listener and
+accepts only a fresh roster sampled from a running UT4 client; red/blue audio is
+rejected until that roster is available. This is an operator trust decision:
+the memory reader is build-pinned but not an official game API, and updates may
+invalidate its assumptions. Do not use either mode for confidential information.
+See `relay\README.txt` for configuration and limitations.
 
 ### Access, abuse handling, and logging
 
@@ -116,16 +127,17 @@ See `relay\README.txt` for the missing trusted game-server authority.
   check; unmodified UT4 is unaffected.
 - **Logging**: the relay writes a timestamped line per connect/disconnect
   (connection id, the UT4 account id, and display name) to stdout and, for
-  the installed server, `C:\ProgramData\UT4VoiceRelay\relay.log`. It does not
-  log audio content. There is no automatic log rotation or retention policy;
-  the file is managed by whoever operates that relay instance.
+  the installed server, `C:\ProgramData\UT4VoiceServer\relay.log`. It does
+  not log audio content. The automatic deployment clears server logs every 48
+  hours by briefly restarting its scheduled services; operators needing longer
+  retention should configure an external log sink.
 
 ## Building
 
 On Windows, install Visual Studio 2026 with the Desktop development with C++
 workload, the Windows SDK, and CMake. In an x64 developer PowerShell at the
-repository root, build the proxy DLL, client helper, installer, relay and ticket
-service:
+repository root, build the proxy DLL, client helper, installer, relay, ticket
+service, and optional observer client:
 
 ```powershell
 cmake -S . -B build-source -A x64
@@ -136,6 +148,22 @@ ctest --test-dir build-source -C Release --output-on-failure
 Build the real-audio replacement SDK separately. CMake downloads Opus 1.5.2
 from Xiph and checks the archive hash; the first configure needs internet
 access.
+
+Build an unsigned server deployment archive from the current source with:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\Build-VoiceServerPackage.ps1
+```
+
+This builds `relay_server.exe`, `ticket_service.exe`, and the optional
+`observer_client.exe` from the same working tree; packages them with the
+roster-snapshot and maintenance scripts; and writes source and binary hashes to
+its manifest. It does not sign, publish, or deploy anything. Use the resulting
+package only with the current account-bound client. The established
+`Contabo-Relay.zip` and `Contabo-TicketService.zip` archives retain their
+historical binaries for existing legacy deployments; those protocols do not
+interoperate with the current account-bound client and must not be mixed with
+this package.
 
 ```powershell
 cmake -S stub_sdk -B build-sdk -A x64 `
@@ -207,17 +235,17 @@ worker tracks a directly spawned game and renews its ticket after installation.
 Voice launches require a UT4 sign-in in the community launcher; they do not
 invoke the separately installed standalone client or its legacy updater.
 
-The rebuilt SDK reads `%LOCALAPPDATA%\UT4VoiceRelay\connection.ini`, containing
-`[Connection]`, `relay_host` and `relay_port`. The community launcher's voice
-enrollment code creates this file from inherited legacy relay overrides, or the
-deployed endpoint when those are absent. It preserves and validates an existing
-file. The standalone installer invokes its helper as the signed-in user to
-create the file with the same precedence. The standalone friends presence
-helper also uses this endpoint. Invalid values stop SDK initialization and
-presence queries. If no file exists, legacy environment overrides and then
-the SDK's loopback defaults are used. The standalone installer does not write
-persistent environment variables, but it still requires administrator access
-for its existing game-file installation and recovery path.
+The current relay and enrollment hostname is `voice.ut4convergence.com`;
+operators must point its DNS to the server before installing the TLS-fronted
+deployment. The updated community launcher uses its signed relay host/port
+overrides ahead of `%LOCALAPPDATA%\UT4VoiceRelay\connection.ini` for that
+launch, including custom explicit host spellings. Persisted configuration is
+a fallback and is migrated from stale numeric/legacy values separately; a
+valid launcher override is not rewritten. The standalone `voice_login`
+presence and launch paths use the same precedence. Invalid endpoint values
+stop initialization or presence queries. The account-bound client and server
+must be deployed together: legacy manual-key clients or ticket-only server
+packages do not interoperate with the current account-bound enrollment flow.
 
 ## Completion status
 

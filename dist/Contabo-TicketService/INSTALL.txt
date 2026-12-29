@@ -1,7 +1,15 @@
-CONTABO WINDOWS VPS - UT4 VOICE TICKET SERVICE
-(automatic per-account relay auth -- players never type or share a secret)
+LEGACY DEPLOYMENT DOCUMENT — NOT COMPATIBLE WITH THE CURRENT CLIENT
 
-This installs the second, independent service used by the "automatic login"
+The established Contabo-TicketService.zip archive is retained unchanged with
+its historical standalone ticket-service installer for existing legacy
+deployments. Use it only with the matching legacy client, relay and ticket
+protocol; it cannot provision the current account-bound client and must not be
+mixed with the `UT4VoiceServer-Automatic` package. The current enrollment
+endpoint is `https://voice.ut4convergence.com/enroll`; use the source-built
+`dist\UT4VoiceServer-Automatic.zip` package and its `INSTALL.txt` instead.
+
+The old instructions below are historical only; do not follow them. This
+installed the second, independent service used by the "automatic login"
 feature. It is separate from, and does not replace, the existing voice relay
 (Contabo-Relay). You can install both on the same VPS, or on two different
 VPS instances -- it does not matter which, as long as both are reachable
