@@ -25,6 +25,35 @@ function Test-UT4GameRunning {
 	return $false
 }
 
+function Start-StandaloneVoiceProcess {
+	[CmdletBinding()]
+	param(
+		[Parameter(Mandatory = $true)][string]$FilePath,
+		[Parameter(Mandatory = $true)][string[]]$ArgumentList,
+		[string]$WindowStyle = '',
+		[switch]$Wait
+	)
+	$environment = [Environment]::GetEnvironmentVariables('Process')
+	$hadMode = $environment.Contains('NCP_CONVERGENCE_MODE')
+	$previousMode = [Environment]::GetEnvironmentVariable('NCP_CONVERGENCE_MODE', 'Process')
+	$hadSessionFile = $environment.Contains('NCP_CONVERGENCE_SESSION_FILE')
+	$previousSessionFile = [Environment]::GetEnvironmentVariable('NCP_CONVERGENCE_SESSION_FILE', 'Process')
+	try {
+		[Environment]::SetEnvironmentVariable('NCP_CONVERGENCE_MODE', 'session', 'Process')
+		[Environment]::SetEnvironmentVariable('NCP_CONVERGENCE_SESSION_FILE', $null, 'Process')
+		$startParameters = @{ FilePath = $FilePath; ArgumentList = $ArgumentList; PassThru = $true }
+		if ($WindowStyle) { $startParameters.WindowStyle = $WindowStyle }
+		$process = Start-Process @startParameters
+		if ($Wait) { $process.WaitForExit() }
+		return $process
+	} finally {
+		if ($hadMode) { [Environment]::SetEnvironmentVariable('NCP_CONVERGENCE_MODE', $previousMode, 'Process') }
+		else { [Environment]::SetEnvironmentVariable('NCP_CONVERGENCE_MODE', $null, 'Process') }
+		if ($hadSessionFile) { [Environment]::SetEnvironmentVariable('NCP_CONVERGENCE_SESSION_FILE', $previousSessionFile, 'Process') }
+		else { [Environment]::SetEnvironmentVariable('NCP_CONVERGENCE_SESSION_FILE', $null, 'Process') }
+	}
+}
+
 function Start-VoiceClient {
 	Add-Type -AssemblyName System.Windows.Forms
 	$directory = $PSScriptRoot
@@ -47,7 +76,7 @@ function Start-VoiceClient {
 			$null = Start-Process -FilePath $launcher
 			return
 		}
-		$null = Start-Process -FilePath $launcher -ArgumentList @('--launch-game-ready', ('"' + $GamePath + '"')) -WindowStyle Hidden
+		$null = Start-StandaloneVoiceProcess -FilePath $launcher -ArgumentList @('--launch-game-ready', ('"' + $GamePath + '"')) -WindowStyle Hidden
 		$scriptPath = Join-Path $directory 'Start-UT4Voice.ps1'
 		$overlayArguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Overlay' -f $scriptPath
 		$null = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $overlayArguments -WindowStyle Hidden

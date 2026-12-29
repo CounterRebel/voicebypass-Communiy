@@ -228,19 +228,33 @@ Regression tests (offline, temporary files only):
     cl /nologo /EHsc /std:c++17 /DUNICODE /D_UNICODE tools\client_update_test.cpp /Fe:build\client_update_test.exe
     build\client_update_test.exe dist\UT4VoiceClient-GUI
 
-Automatic deployment
---------------------
-Use dist\UT4VoiceServer-Automatic\Install-VoiceServer.ps1 on the existing
-VPS. This replaces the separate manual-key relay installation. It generates
-and preserves separate transport/signing keys, starts both services and
-Caddy, and verifies HTTPS using an expected 400 response to an empty request.
-Only inbound TCP 443 and 52020 are needed in the Contabo firewall; Caddy
-uses the TLS-ALPN challenge on 443, not the HTTP challenge on 80.
-When VIVOX_RELAY_KEY is configured, a successful /enroll response additionally
-contains relay_key (64 hex characters). It is returned only after master
-account verification, never on an error response. The updated voice_login
-requires it and saves it to a CurrentUser-DPAPI cache, not a plaintext key
-or user-entered environment variable. The updated SDK loads that cache;
-the relay additionally requires a valid signed ticket before channel join.
-Legacy deployments with no VIVOX_RELAY_KEY still issue ticket-only responses,
-but cannot be used with the new automatic client. Update both sides together.
+Account-bound deployment
+------------------------
+Build the current unsigned server package from this source tree with:
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\Build-VoiceServerPackage.ps1
+
+The builder compiles both server executables from the same source revision and
+packages them with the current installer and key-rotation utility. Its manifest
+records the source commit and binary SHA-256 values; it does not sign or deploy
+the package. Configure `voice.ut4convergence.com` DNS to the VPS, then run
+`dist\UT4VoiceServer-Automatic\Install-VoiceServer.ps1`. The installer creates
+and protects the server credentials, starts the relay, ticket service, and
+Caddy, then checks trusted HTTPS enrollment routing. Only inbound TCP 443 and
+52020 are needed; Caddy uses TLS-ALPN on 443.
+
+The current `/enroll` response includes a signed account ticket and, when the
+server's `VIVOX_RELAY_KEY` derivation seed is configured, the account-bound
+relay transport credential. The key seed and ticket-signing key remain on the
+server; clients store only their own issued credentials using CurrentUser
+DPAPI. Both server processes must use matching signing/derivation keys. Legacy
+manual-key clients and ticket-only server packages do not interoperate with
+this protocol; update both sides together.
+
+For launcher-driven relay connections, signed `VIVOX_RELAY_HOST` and
+`VIVOX_RELAY_PORT` overrides win over `%LOCALAPPDATA%\UT4VoiceRelay\connection.ini`
+for that launch, including explicit custom hosts. Persisted configuration is
+a fallback; stale numeric/legacy persisted host values are migrated separately
+without rewriting a valid launcher override. The standalone `voice_login`
+launch and presence paths follow the same precedence. A successful local build
+does not prove that an already-installed server or a live VPS has been updated.

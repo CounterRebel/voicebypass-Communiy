@@ -36,6 +36,7 @@ public:
 		return client_.connect(host, port, key, error);
 	}
 	void enable_key_rotation(bool enabled = true) { client_.enable_key_rotation(enabled); }
+	void bind_account(const secure::AccountId& account_id) { client_.bind_account(account_id); }
 	Client::State connection_state() const { return client_.state(); }
 	const std::string& channel() const { return channel_; }
 	bool command_pending() const { return pending_ != 0; }
@@ -113,7 +114,8 @@ public:
 		if (!client_.pop(frame)) return EventResult::empty;
 		SessionEvent result;
 		if (frame.type == protocol::reply) {
-			if (frame.payload.size() != 2 || frame.payload[1] > static_cast<std::uint8_t>(protocol::Status::unauthenticated))
+			if (frame.payload.size() != 2 ||
+				!protocol::valid_reply_status(frame.payload[0], frame.payload[1]))
 				return invalid(error, "invalid reply");
 			result.command = frame.payload[0];
 			result.status = static_cast<protocol::Status>(frame.payload[1]);

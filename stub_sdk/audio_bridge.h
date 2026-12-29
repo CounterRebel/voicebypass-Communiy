@@ -240,10 +240,21 @@ private:
 			if (relay.state() == voice_relay::PersistentSession::State::disconnected) {
 				if (now < nextTicketAttempt) { Sleep(50); continue; }
 				std::vector<std::uint8_t> ticket;
-				const bool started = credentials.mode == LaunchCredentials::Mode::session ?
-					relay.start(host_, port_, credentials.ticket, credentials.key, now, error) :
-					(voice_relay::TicketStore::load(ticket, error) && relay.start(host_, port_, ticket, now, error));
+				std::vector<std::uint8_t> account_key_bytes;
+				voice_relay::secure::Key account_key{};
+				bool started = false;
+				if (credentials.mode == LaunchCredentials::Mode::session) {
+					started = relay.start(host_, port_, credentials.ticket, credentials.key, now, error);
+				} else if (voice_relay::TicketStore::load(ticket, error) &&
+					voice_relay::TicketStore::load(account_key_bytes, error, voice_relay::secure::enrolled_key_path()) &&
+					account_key_bytes.size() == account_key.size()) {
+					std::copy(account_key_bytes.begin(), account_key_bytes.end(), account_key.begin());
+					started = relay.start_with_account_key(host_, port_, ticket, account_key, now, error);
+				}
+				SecureZeroMemory(account_key.data(), account_key.size());
+				if (!account_key_bytes.empty()) SecureZeroMemory(account_key_bytes.data(), account_key_bytes.size());
 				if (!started) {
+					if (!ticket.empty()) SecureZeroMemory(ticket.data(), ticket.size());
 					if (log_hook) log_hook(("relay: ticket setup failed: " + error).c_str());
 					nextTicketAttempt = now + 5000;
 					continue;
@@ -252,11 +263,19 @@ private:
 			}
 			if (credentials.mode == LaunchCredentials::Mode::legacy &&
 				relay.state() == voice_relay::PersistentSession::State::backoff && now >= nextTicketReload) {
-				std::vector<std::uint8_t> ticket;
-				if (!voice_relay::TicketStore::load(ticket, error) || !relay.update_ticket(ticket, error)) {
-					if (log_hook) log_hook(("relay: ticket reload failed: " + error).c_str());
+				std::vector<std::uint8_t> ticket, key_bytes;
+				voice_relay::secure::Key account_key{};
+				bool refreshed = voice_relay::TicketStore::load(ticket, error) &&
+					voice_relay::TicketStore::load(key_bytes, error, voice_relay::secure::enrolled_key_path()) &&
+					key_bytes.size() == account_key.size();
+				if (refreshed) {
+					std::copy(key_bytes.begin(), key_bytes.end(), account_key.begin());
+					refreshed = relay.update_account_credentials(ticket, account_key, error);
 				}
+				if (!refreshed && log_hook) log_hook(("relay: credential reload failed: " + error).c_str());
 				if (!ticket.empty()) SecureZeroMemory(ticket.data(), ticket.size());
+				if (!key_bytes.empty()) SecureZeroMemory(key_bytes.data(), key_bytes.size());
+				SecureZeroMemory(account_key.data(), account_key.size());
 				nextTicketReload = now + 5000;
 			}
 			const std::string desired = audio_enabled_.load() ? (tracking_room_ ? room_hook() : channel_) : std::string();

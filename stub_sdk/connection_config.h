@@ -1,13 +1,45 @@
 #pragma once
 #include <windows.h>
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <cwchar>
 #include <string>
 
 namespace stub_sdk {
+inline constexpr char default_relay_host[] = "voice.ut4convergence.com";
+
+inline bool valid_relay_host(const std::string& host, std::string& error) {
+	if (host.empty() || host.size() >= 255 || !std::all_of(host.begin(), host.end(), [](unsigned char c) {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '.' || c == '-';
+	})) {
+		error = "invalid relay host";
+		return false;
+	}
+	return true;
+}
+
+inline bool normalize_relay_host(std::string& host, std::string& error) {
+	if (!valid_relay_host(host, error)) return false;
+	std::string normalized = host;
+	std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char c) {
+		return static_cast<char>(std::tolower(c));
+	});
+	const std::string sslip_suffix = ".sslip.io";
+	const bool stale_sslip = normalized.size() > sslip_suffix.size() &&
+		normalized.compare(normalized.size() - sslip_suffix.size(), sslip_suffix.size(), sslip_suffix) == 0;
+	const bool numeric_ip = !normalized.empty() && std::all_of(normalized.begin(), normalized.end(), [](unsigned char c) {
+		return (c >= '0' && c <= '9') || c == '.';
+	});
+	if (stale_sslip || numeric_ip) host = default_relay_host;
+	else host = normalized;
+	return true;
+}
+
 struct ConnectionConfig {
-	std::string host = "127.0.0.1";
+	std::string host = default_relay_host;
 	std::uint16_t port = 52020;
 };
 
@@ -69,6 +101,31 @@ inline bool read_connection_config(const std::wstring& path, ConnectionConfig& c
 	config.host.clear();
 	for (DWORD i = 0; i < host_length; ++i) config.host.push_back(static_cast<char>(host[i]));
 	config.port = static_cast<std::uint16_t>(parsed);
+	return true;
+}
+
+inline bool resolve_connection_config(const std::wstring& path, ConnectionConfig& config,
+	const std::string& launcher_host, const std::string& launcher_port, std::string& error) {
+	if (!read_connection_config(path, config, error) || !normalize_relay_host(config.host, error)) return false;
+	if (!launcher_host.empty()) {
+		if (!valid_relay_host(launcher_host, error)) return false;
+		config.host = launcher_host;
+	}
+	if (!launcher_port.empty()) {
+		if (!std::all_of(launcher_port.begin(), launcher_port.end(), [](unsigned char c) {
+			return c >= '0' && c <= '9';
+		})) {
+			error = "invalid launcher relay port";
+			return false;
+		}
+		char* end = nullptr;
+		const unsigned long parsed = std::strtoul(launcher_port.c_str(), &end, 10);
+		if (end != launcher_port.c_str() + launcher_port.size() || parsed == 0 || parsed > 65535) {
+			error = "invalid launcher relay port";
+			return false;
+		}
+		config.port = static_cast<std::uint16_t>(parsed);
+	}
 	return true;
 }
 }

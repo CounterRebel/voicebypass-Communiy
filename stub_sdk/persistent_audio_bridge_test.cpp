@@ -27,8 +27,13 @@ int main() {
 	ticket.expires_at_unix = unix_time_now() + 9;
 	std::vector<std::uint8_t> bytes;
 	std::string error;
+	secure::Key account_transport{};
+	std::vector<std::uint8_t> account_key_bytes;
+	if (!secure::derive_account_transport_key(signing, ticket.account_id, account_transport, error)) return 1;
+	account_key_bytes.assign(account_transport.begin(), account_transport.end());
 	Server server;
-	if (!issue_ticket(signing, ticket, bytes, error) || !TicketStore::save(bytes, error) || !server.start(0, error)) {
+	if (!issue_ticket(signing, ticket, bytes, error) || !TicketStore::save(bytes, error) ||
+		!TicketStore::save(account_key_bytes, error, secure::enrolled_key_path()) || !server.start(0, error)) {
 		std::fprintf(stderr, "test setup failed: %s\n", error.c_str());
 		return 1;
 	}
@@ -68,13 +73,13 @@ int main() {
 	check(bridge.muted(), "the default mute state cannot open the microphone outside a game server");
 	bridge.set_muted(false);
 	check(bridge.muted(), "an observed native unmute remains room-gated in the menu");
-	peerStarted = peer.start("127.0.0.1", server.port(), bytes, GetTickCount64(), error) && peer.set_room("match", error);
+	peerStarted = peer.start_with_account_key("127.0.0.1", server.port(), bytes, account_transport, GetTickCount64(), error) && peer.set_room("match", error);
 	ok = ok && peerStarted && pump(1500) && peer.in_desired_room();
 	in_match.store(true);
 	bridge.set_audio_enabled(true);
 	ok = ok && pump(1500);
 	check(ok && bridge.relay_connected() && server.connection_count() == 2,
-		"entering a match does not create another relay connection");
+		"entering a match does not create another relay connection and keeps tracking audio enabled");
 	check(!bridge.muted(), "the native unmute state opens the microphone after entering a game server");
 	bridge.set_muted(true);
 	check(bridge.muted(), "an explicit in-game mute request mutes the microphone");
@@ -106,6 +111,8 @@ int main() {
 	ok = ok && pump(200);
 	check(ok && server.connection_count() == 0, "stopping the bridge releases the relay connection");
 	server.close();
-	if (!TicketStore::clear()) { std::fprintf(stderr, "could not remove test ticket\n"); ++failures; }
+	if (!TicketStore::clear() || !TicketStore::clear(secure::enrolled_key_path())) {
+		std::fprintf(stderr, "could not remove test credentials\n"); ++failures;
+	}
 	return failures ? 1 : 0;
 }

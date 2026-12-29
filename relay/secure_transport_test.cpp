@@ -109,6 +109,16 @@ int main() {
 	// working, so parse_client_hello has to accept both payload shapes.
 	secure::KeyId key_id{};
 	check(secure::derive_key_id(key, key_id, error), "key id derives from a PSK");
+	secure::AccountId first_account{};
+	secure::AccountId second_account{};
+	first_account.fill(1);
+	second_account.fill(2);
+	secure::Key first_account_key{};
+	secure::Key second_account_key{};
+	check(secure::derive_account_transport_key(key, first_account, first_account_key, error) &&
+		secure::derive_account_transport_key(key, second_account, second_account_key, error) &&
+		first_account_key != second_account_key,
+		"different accounts derive different transport keys");
 
 	Frame legacy_hello = secure::make_client_hello(client_nonce);
 	secure::Nonce parsed_nonce{};
@@ -125,6 +135,16 @@ int main() {
 	check(secure::parse_client_hello(rotation_hello, parsed_nonce, parsed_key_id, has_key_id) &&
 		parsed_nonce == client_nonce && has_key_id && parsed_key_id == key_id,
 		"rotation-aware client_hello (with key id) round-trips its key id");
+
+	secure::KeyId account_key_id{};
+	secure::derive_key_id(first_account_key, account_key_id, error);
+	Frame account_hello = secure::make_account_client_hello(client_nonce, first_account, account_key_id);
+	secure::AccountId parsed_account{};
+	bool has_account = false;
+	check(secure::parse_client_hello(account_hello, parsed_nonce, parsed_key_id, has_key_id,
+		parsed_account, has_account) && parsed_nonce == client_nonce && has_key_id && has_account &&
+		parsed_account == first_account && parsed_key_id == account_key_id,
+		"account-bound client_hello round-trips the account and derived key id");
 
 	return failures ? 1 : 0;
 }

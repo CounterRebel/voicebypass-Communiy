@@ -22,8 +22,10 @@ int main(int argc, char** argv) {
     SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode(transport.data(), transport.size()).c_str());
     SetEnvironmentVariableA("VIVOX_TICKET_KEY", ticket_service::hex_encode(signing.data(), signing.size()).c_str());
     Ticket ticket; ticket.account_id.fill(5); ticket.expires_at_unix = unix_time_now() + 60;
+    secure::Key account_transport{};
     std::vector<std::uint8_t> bytes; std::string error; Server server;
-    if (!issue_ticket(signing, ticket, bytes, error) || !server.start(0, error)) return 1;
+    if (!secure::derive_account_transport_key(signing, ticket.account_id, account_transport, error) ||
+        !issue_ticket(signing, ticket, bytes, error) || !server.start(0, error)) return 1;
     SetEnvironmentVariableA("VIVOX_RELAY_KEY", ticket_service::hex_encode((session ? wrong : transport).data(), transport.size()).c_str());
     const std::string legacyPath = TicketStore::default_path();
     if (legacyPath.empty() || GetFileAttributesA(legacyPath.c_str()) != INVALID_FILE_ATTRIBUTES ||
@@ -34,7 +36,7 @@ int main(int argc, char** argv) {
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return 1;
     std::vector<std::uint8_t> plain{'N','C','P','V','O','I','C','E',1};
     plain.insert(plain.end(), bytes.begin(), bytes.end());
-    plain.insert(plain.end(), transport.begin(), transport.end());
+    plain.insert(plain.end(), account_transport.begin(), account_transport.end());
     DATA_BLOB input{static_cast<DWORD>(plain.size()), plain.data()}, output{};
     if (!CryptProtectData(&input, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output)) return 1;
     SecureZeroMemory(plain.data(), plain.size());
@@ -47,7 +49,7 @@ int main(int argc, char** argv) {
     SetEnvironmentVariableW(L"NCP_CONVERGENCE_MODE", (session || mode == "missing") ? L"session" : disabled ? L"disabled" : L"bad-mode");
     const std::wstring selectedPath = mode == "missing" ? path + L".missing" : path;
     SetEnvironmentVariableW(L"NCP_CONVERGENCE_SESSION_FILE", selectedPath.c_str());
-    SetEnvironmentVariableA("VIVOX_RELAY_HOST", "127.0.0.1");
+    SetEnvironmentVariableA("VIVOX_RELAY_HOST", "localhost");
     const std::string port = std::to_string(server.port());
     SetEnvironmentVariableA("VIVOX_RELAY_PORT", port.c_str());
     int chars = MultiByteToWideChar(CP_UTF8, 0, argv[1], -1, nullptr, 0);
@@ -68,8 +70,13 @@ int main(int argc, char** argv) {
     Ticket observerTicket = ticket;
     observerTicket.account_id.fill(6);
     std::vector<std::uint8_t> observerBytes;
-    if (session) ok = ok && issue_ticket(signing, observerTicket, observerBytes, error) &&
-        observer.connect("127.0.0.1", server.port(), transport, error);
+    secure::Key observer_transport{};
+    if (session) ok = ok && secure::derive_account_transport_key(signing, observerTicket.account_id, observer_transport, error) &&
+        issue_ticket(signing, observerTicket, observerBytes, error);
+    if (session) {
+        observer.bind_account(observerTicket.account_id);
+        ok = ok && observer.connect("127.0.0.1", server.port(), observer_transport, error);
+    }
     const auto end = GetTickCount64() + (session ? 5000 : 1000);
     bool connected = false, authSent = false, observerAuth = false, queryPending = false, sdkPresent = false;
     std::uint64_t nextQuery = 0;

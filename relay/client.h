@@ -32,6 +32,10 @@ public:
 	// relay that has not yet been redeployed with key-rotation support --
 	// both versions must be able to run side by side during a rollout.
 	void enable_key_rotation(bool enabled = true) { send_key_id_ = enabled; }
+	void bind_account(const secure::AccountId& account_id) {
+		account_id_ = account_id;
+		has_account_id_ = true;
+	}
 
 	bool connect_loopback(std::uint16_t port, std::string& error) {
 		return connect("127.0.0.1", port, error);
@@ -64,11 +68,20 @@ public:
 		if (socket_ == INVALID_SOCKET) return socket_error(error, "socket");
 		u_long nonblocking = 1;
 		if (ioctlsocket(socket_, FIONBIO, &nonblocking) == SOCKET_ERROR) return socket_error(error, "ioctlsocket");
-		sockaddr_in address{};
-		address.sin_family = AF_INET;
-		address.sin_port = htons(port);
-		if (InetPtonA(AF_INET, host.c_str(), &address.sin_addr) != 1)
-			return fail(error, "host must be an IPv4 address");
+		addrinfo hints{};
+		hints.ai_family = AF_INET;
+		hints.ai_socktype = SOCK_STREAM;
+		hints.ai_protocol = IPPROTO_TCP;
+		hints.ai_flags = AI_NUMERICSERV;
+		addrinfo* addresses = nullptr;
+		const std::string service = std::to_string(port);
+		status = getaddrinfo(host.c_str(), service.c_str(), &hints, &addresses);
+		if (status != 0 || !addresses || addresses->ai_addrlen < sizeof(sockaddr_in)) {
+			if (addresses) freeaddrinfo(addresses);
+			return fail(error, "host resolution failed: " + std::to_string(status));
+		}
+		sockaddr_in address = *reinterpret_cast<const sockaddr_in*>(addresses->ai_addr);
+		freeaddrinfo(addresses);
 		// Must be qualified: inside this member function, the unqualified
 		// name "connect" resolves to Client::connect itself (member names
 		// hide the enclosing/global scope), not the Winsock API -- an
@@ -153,13 +166,16 @@ public:
 		SecureZeroMemory(psk_.data(), psk_.size());
 		client_nonce_.fill(0);
 		server_nonce_.fill(0);
+		account_id_.fill(0);
+		has_account_id_ = false;
 	}
 
 private:
 	bool begin_authentication(std::string& error) {
 		handshake_step_ = 1;
-		Frame hello = send_key_id_ ? secure::make_client_hello(client_nonce_, key_id_)
-								   : secure::make_client_hello(client_nonce_);
+		Frame hello = has_account_id_ ? secure::make_account_client_hello(client_nonce_, account_id_, key_id_)
+			: (send_key_id_ ? secure::make_client_hello(client_nonce_, key_id_)
+				: secure::make_client_hello(client_nonce_));
 		return enqueue_wire(hello, error);
 	}
 
@@ -240,7 +256,9 @@ private:
 	std::size_t received_bytes_ = 0;
 	secure::Key psk_{};
 	secure::KeyId key_id_{};
+	secure::AccountId account_id_{};
 	bool send_key_id_ = false;
+	bool has_account_id_ = false;
 	secure::Nonce client_nonce_{};
 	secure::Nonce server_nonce_{};
 	secure::Channel channel_;

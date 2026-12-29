@@ -29,9 +29,7 @@
 // Run with:
 //   voice_login.exe
 //
-// VIVOX_TICKET_HOST defaults to this deployment's ticket_service (see
-// kDefaultTicketHost below). Set the VIVOX_TICKET_HOST/VIVOX_TICKET_PORT
-// environment variables only to override it (e.g. for a second server).
+// The ticket service and relay default to the owned hostname; legacy relay IP and sslip.io values are migrated so DNS can move both services without rebuilding clients.
 //
 // winsock2.h must come before anything that pulls in windows.h (winhttp
 // headers), same reason as ticket_service/main.cpp.
@@ -58,12 +56,9 @@
 
 namespace {
 
-// This project's own deployed ticket_service (Contabo VPS running
-// ticket_service.exe behind Caddy's automatic HTTPS, using the free sslip.io
-// wildcard-DNS service so a real certificate can be issued without owning a
-// domain). Update this and rebuild if the ticket service ever moves to a
-// different VPS/IP, same as RELAY_HOST in src\client_installer.cpp.
-constexpr const char* kDefaultTicketHost = "45-66-136-15.sslip.io";
+// The ticket service and relay share the owned hostname; legacy IP/sslip.io
+// values are migrated so DNS can move either service without rebuilding.
+constexpr const char* kDefaultTicketHost = "voice.ut4convergence.com";
 
 std::wstring widen(const std::string& text) { return ticket_service::widen_utf8(text); }
 
@@ -97,53 +92,35 @@ bool parse_account_id(const std::wstring& text, voice_relay::AccountId& account)
 	return true;
 }
 
-bool resolve_presence_relay(stub_sdk::ConnectionConfig& config, std::string& error) {
-	config.host = env_or("VIVOX_RELAY_HOST", "45.66.136.15");
-	config.port = env_port_or("VIVOX_RELAY_PORT", 52020);
-	std::wstring path;
-	return stub_sdk::connection_config_path(path, error) &&
-		stub_sdk::read_connection_config(path, config, error);
-}
+constexpr const char* relay_host = stub_sdk::default_relay_host;
 
-bool ensure_relay_config(std::string& error) {
+bool resolve_presence_relay(stub_sdk::ConnectionConfig& config, std::string& error) {
 	std::wstring path;
 	if (!stub_sdk::connection_config_path(path, error)) return false;
+	return stub_sdk::resolve_connection_config(path, config,
+		env_or("VIVOX_RELAY_HOST", ""), env_or("VIVOX_RELAY_PORT", ""), error);
+}
+
+bool set_relay_environment(const stub_sdk::ConnectionConfig& config, std::string& error) {
+	char port[16]{};
+	sprintf_s(port, "%u", config.port);
+	if (!SetEnvironmentVariableA("VIVOX_RELAY_HOST", config.host.c_str()) ||
+		!SetEnvironmentVariableA("VIVOX_RELAY_PORT", port)) {
+		error = "could not apply the voice relay configuration to the game launch";
+		return false;
+	}
+	return true;
+}
+
+bool write_relay_config(const std::wstring& path, const stub_sdk::ConnectionConfig& config, std::string& error) {
 	const std::wstring directory = path.substr(0, path.find_last_of(L"\\/"));
-	if (!CreateDirectoryW(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
-		error = "could not create the per-user voice configuration directory";
-		return false;
-	}
-	DWORD attributes = GetFileAttributesW(path.c_str());
-	if (attributes != INVALID_FILE_ATTRIBUTES) {
-		stub_sdk::ConnectionConfig existing;
-		return stub_sdk::read_connection_config(path, existing, error);
-	}
-	if (GetLastError() != ERROR_FILE_NOT_FOUND) {
-		error = "could not inspect the per-user voice configuration";
-		return false;
-	}
-	const std::string host = env_or("VIVOX_RELAY_HOST", "45.66.136.15");
-	if (host.empty() || host.size() >= 255 || !std::all_of(host.begin(), host.end(), [](unsigned char c) {
-		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-			(c >= '0' && c <= '9') || c == '.' || c == '-';
-	})) {
-		error = "invalid legacy relay host; correct VIVOX_RELAY_HOST before installing";
-		return false;
-	}
-	const std::string port = env_or("VIVOX_RELAY_PORT", "52020");
-	char* end = nullptr;
-	unsigned long number = std::strtoul(port.c_str(), &end, 10);
-	if (port.empty() || port.size() >= 15 || !std::all_of(port.begin(), port.end(), [](unsigned char c) { return c >= '0' && c <= '9'; }) ||
-		end == port.c_str() || *end != '\0' || number == 0 || number > 65535) {
-		error = "invalid legacy relay port; correct VIVOX_RELAY_PORT before installing";
-		return false;
-	}
 	wchar_t temporary[MAX_PATH]{};
 	if (!GetTempFileNameW(directory.c_str(), L"vbc", 0, temporary)) {
 		error = "could not stage the per-user voice configuration";
 		return false;
 	}
-	const std::string contents = "[Connection]\r\nrelay_host=" + host + "\r\nrelay_port=" + port + "\r\n";
+	const std::string contents = "[Connection]\r\nrelay_host=" + config.host + "\r\nrelay_port=" +
+		std::to_string(config.port) + "\r\n";
 	HANDLE file = CreateFileW(temporary, GENERIC_WRITE, 0, nullptr, TRUNCATE_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	DWORD written = 0;
 	bool saved = file != INVALID_HANDLE_VALUE && WriteFile(file, contents.data(), static_cast<DWORD>(contents.size()), &written, nullptr) &&
@@ -155,15 +132,92 @@ bool ensure_relay_config(std::string& error) {
 		return false;
 	}
 	if (!MoveFileExW(temporary, path.c_str(), MOVEFILE_WRITE_THROUGH)) {
-		DWORD code = GetLastError();
+		const DWORD code = GetLastError();
 		DeleteFileW(temporary);
 		if (code != ERROR_ALREADY_EXISTS && code != ERROR_FILE_EXISTS) {
 			error = "could not publish the per-user voice configuration";
 			return false;
 		}
 	}
-	stub_sdk::ConnectionConfig config;
-	return stub_sdk::read_connection_config(path, config, error);
+	return true;
+}
+
+bool ensure_relay_config(std::string& error) {
+	std::wstring path;
+	if (!stub_sdk::connection_config_path(path, error)) return false;
+	const std::wstring directory = path.substr(0, path.find_last_of(L"\\/"));
+	if (!CreateDirectoryW(directory.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+		error = "could not create the per-user voice configuration directory";
+		return false;
+	}
+	const std::string launcher_host = env_or("VIVOX_RELAY_HOST", "");
+	const std::string launcher_port = env_or("VIVOX_RELAY_PORT", "");
+	DWORD attributes = GetFileAttributesW(path.c_str());
+	if (attributes != INVALID_FILE_ATTRIBUTES) {
+		stub_sdk::ConnectionConfig persisted;
+		if (!stub_sdk::read_connection_config(path, persisted, error)) return false;
+		const std::string previous_host = persisted.host;
+		if (!stub_sdk::normalize_relay_host(persisted.host, error)) return false;
+		if (persisted.host != previous_host) {
+			const std::wstring host = widen(persisted.host);
+			if (!WritePrivateProfileStringW(L"Connection", L"relay_host", host.c_str(), path.c_str()) ||
+				!WritePrivateProfileStringW(nullptr, nullptr, nullptr, nullptr)) {
+				error = "could not migrate the persisted voice relay hostname";
+				return false;
+			}
+		}
+		stub_sdk::ConnectionConfig selected;
+		if (!stub_sdk::resolve_connection_config(path, selected, launcher_host, launcher_port, error)) return false;
+		return set_relay_environment(selected, error);
+	}
+	if (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND) {
+		error = "could not inspect the per-user voice configuration";
+		return false;
+	}
+	stub_sdk::ConnectionConfig selected;
+	if (!stub_sdk::resolve_connection_config(path, selected, launcher_host, launcher_port, error) ||
+		!write_relay_config(path, selected, error)) return false;
+	if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+		error = "could not publish the per-user voice configuration";
+		return false;
+	}
+	// If another process created the file concurrently, resolve it as persisted
+	// state first and then reapply this launch's explicit endpoint overrides.
+	if (!stub_sdk::resolve_connection_config(path, selected, launcher_host, launcher_port, error)) return false;
+	return set_relay_environment(selected, error);
+}
+
+bool resolve_ticket_service(std::wstring& host, unsigned short& port, std::string& error) {
+	std::string configured = env_or("VIVOX_TICKET_HOST", kDefaultTicketHost);
+	std::string normalized = configured;
+	std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char c) {
+		return static_cast<char>(std::tolower(c));
+	});
+	const std::string suffix = ".sslip.io";
+	const bool stale_sslip = normalized.size() > suffix.size() &&
+		normalized.compare(normalized.size() - suffix.size(), suffix.size(), suffix) == 0;
+	const bool numeric_ip = !normalized.empty() && std::all_of(normalized.begin(), normalized.end(), [](unsigned char c) {
+		return (c >= '0' && c <= '9') || c == '.';
+	});
+	if (_stricmp(configured.c_str(), kDefaultTicketHost) != 0 && !stale_sslip && !numeric_ip) {
+		error = "VIVOX_TICKET_HOST must be voice.ut4convergence.com";
+		return false;
+	}
+	const std::string port_text = env_or("VIVOX_TICKET_PORT", "443");
+	char* end = nullptr;
+	unsigned long number = std::strtoul(port_text.c_str(), &end, 10);
+	if (port_text.empty() || end == port_text.c_str() || *end != '\0' || number != 443) {
+		error = "VIVOX_TICKET_PORT must be 443 for voice.ut4convergence.com";
+		return false;
+	}
+	if (!SetEnvironmentVariableA("VIVOX_TICKET_HOST", kDefaultTicketHost) ||
+		!SetEnvironmentVariableA("VIVOX_TICKET_PORT", "443")) {
+		error = "could not apply the voice ticket-service configuration";
+		return false;
+	}
+	host = widen(kDefaultTicketHost);
+	port = 443;
+	return true;
 }
 
 bool query_relay_presence(const std::wstring& account_list, std::vector<std::string>& online_ids, std::string& error) {
@@ -198,7 +252,16 @@ bool query_relay_presence(const std::wstring& account_list, std::vector<std::str
 		SecureZeroMemory(key.data(), key.size());
 		return false;
 	}
+	if (ticket.size() != Ticket::encoded_size || ticket[0] != Ticket::version) {
+		error = "cached account ticket has an invalid format";
+		SecureZeroMemory(ticket.data(), ticket.size());
+		SecureZeroMemory(key.data(), key.size());
+		return false;
+	}
+	secure::AccountId transport_account{};
+	std::copy_n(ticket.begin() + 1, transport_account.size(), transport_account.begin());
 	Client client;
+	client.bind_account(transport_account);
 	stub_sdk::ConnectionConfig endpoint;
 	if (!resolve_presence_relay(endpoint, error)) {
 		SecureZeroMemory(ticket.data(), ticket.size());
@@ -796,8 +859,12 @@ bool renew_voice_ticket(const std::wstring& master_host, const std::string& acce
 		error = "could not obtain the voice enrollment code: " + error;
 		return false;
 	}
-	const std::wstring ticket_host = widen(env_or("VIVOX_TICKET_HOST", kDefaultTicketHost));
-	const unsigned short ticket_port = env_port_or("VIVOX_TICKET_PORT", 443);
+	std::wstring ticket_host;
+	unsigned short ticket_port = 443;
+	if (!resolve_ticket_service(ticket_host, ticket_port, error)) {
+		wipe(enroll_code);
+		return false;
+	}
 	std::vector<std::uint8_t> ticket_bytes;
 	voice_relay::secure::Key relay_key{};
 	bool enrolled = enroll_ticket(ticket_host, ticket_port, enroll_code, ticket_bytes, relay_key, error);
@@ -978,8 +1045,15 @@ int wmain(int argc, wchar_t** argv) {
 		}
 		return 0;
 	}
-	if (argc == 3 && std::wstring(argv[1]) == L"--launch-game") return launch_voice_client(argv[2]);
-	if (argc == 3 && std::wstring(argv[1]) == L"--launch-game-ready") return launch_game(argv[2]);
+	if (argc == 3 && (std::wstring(argv[1]) == L"--launch-game" ||
+		std::wstring(argv[1]) == L"--launch-game-ready")) {
+		std::string error;
+		if (!ensure_relay_config(error)) {
+			std::fprintf(stderr, "voice_login: %s\n", error.c_str());
+			return 1;
+		}
+		return std::wstring(argv[1]) == L"--launch-game" ? launch_voice_client(argv[2]) : launch_game(argv[2]);
+	}
 	if (argc == 3 && std::wstring(argv[1]) == L"--query-presence") {
 		std::vector<std::string> online_ids;
 		std::string error;

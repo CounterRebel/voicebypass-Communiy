@@ -87,6 +87,18 @@ void stubTracef(const char* fmt, ...) {
 	if (len == 0 || len >= MAX_PATH) return;
 	strncat_s(path, "vivox_stub_trace.log", MAX_PATH - len - 1);
 	std::lock_guard<Win32Lock> guard(g_trace_lock);
+	constexpr LONGLONG max_trace_bytes = 1024 * 1024;
+	HANDLE existing = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (existing != INVALID_HANDLE_VALUE) {
+		LARGE_INTEGER size{};
+		const bool oversized = GetFileSizeEx(existing, &size) && size.QuadPart + 600 > max_trace_bytes;
+		CloseHandle(existing);
+		if (oversized) {
+			FILE* truncated = nullptr;
+			if (fopen_s(&truncated, path, "w") == 0 && truncated) fclose(truncated);
+		}
+	}
 	FILE* file = nullptr;
 	if (fopen_s(&file, path, "a") != 0 || !file) return;
 	SYSTEMTIME st;
@@ -218,7 +230,6 @@ std::string g_own_party_id;
 LONG g_live_speaker_color = vb_mic_overlay::color_unknown;
 ULONGLONG g_live_match_room_changed_tick = 0;
 bool g_live_free_for_all = false;
-bool g_ignore_initial_open_mic_sync = false;
 stub_sdk::MatchColorTracker g_match_color_tracker;
 stub_sdk::MatchRoomTracker g_match_room_tracker;
 std::string g_live_match_room;
@@ -443,16 +454,8 @@ void syncNativeMicMuteState() {
 	}
 }
 
-// VB_PLAYER_NAME and VB_PLAYER_TEAM remain explicit overrides for testing and
-// servers whose travel URL leaves Team=255 after automatic assignment.
+// Team color is derived from observed game state only; test environment overrides are not accepted by production audio code.
 LONG resolveWireSpeakerColor() {
-	wchar_t team[16]{};
-	DWORD len = GetEnvironmentVariableW(L"VB_PLAYER_TEAM", team, static_cast<DWORD>(std::size(team)));
-	if (len > 0 && len < std::size(team)) {
-		if (_wcsicmp(team, L"red") == 0 || wcscmp(team, L"0") == 0) return vb_mic_overlay::color_red;
-		if (_wcsicmp(team, L"blue") == 0 || wcscmp(team, L"1") == 0) return vb_mic_overlay::color_blue;
-		if (_wcsicmp(team, L"yellow") == 0 || _wcsicmp(team, L"ffa") == 0) return vb_mic_overlay::color_yellow;
-	}
 	LONG logColor;
 	ULONGLONG roomChangedTick;
 	bool freeForAll;
@@ -674,25 +677,19 @@ struct AudioBridgeLogHookInstaller {
 bool resolveRelayConfig(stub_sdk::ConnectionConfig& config, std::string& error) {
 	std::wstring path;
 	if (!stub_sdk::connection_config_path(path, error)) return false;
-	char value[256]{};
-	DWORD length = GetEnvironmentVariableA("VIVOX_RELAY_HOST", value, sizeof(value));
-	if (length > 0 && length < sizeof(value)) config.host = value;
+	char host[256]{};
+	DWORD host_length = GetEnvironmentVariableA("VIVOX_RELAY_HOST", host, sizeof(host));
+	if (host_length >= sizeof(host)) { error = "VIVOX_RELAY_HOST is too long"; return false; }
 	char port[16]{};
-	length = GetEnvironmentVariableA("VIVOX_RELAY_PORT", port, sizeof(port));
-	if (length > 0 && length < sizeof(port)) {
-		char* end = nullptr;
-		unsigned long parsed = std::strtoul(port, &end, 10);
-		if (end != port && *end == '\0' && parsed > 0 && parsed <= 65535)
-			config.port = static_cast<std::uint16_t>(parsed);
-	}
-	return stub_sdk::read_connection_config(path, config, error);
+	DWORD port_length = GetEnvironmentVariableA("VIVOX_RELAY_PORT", port, sizeof(port));
+	if (port_length >= sizeof(port)) { error = "VIVOX_RELAY_PORT is too long"; return false; }
+	if (!stub_sdk::resolve_connection_config(path, config,
+		host_length ? std::string(host, host_length) : std::string(),
+		port_length ? std::string(port, port_length) : std::string(), error)) return false;
+	stubTracef("relay config: %s:%u", config.host.c_str(), static_cast<unsigned>(config.port));
+	return true;
 }
 
-bool forceOpenMicEnabled() {
-	char value[8]{};
-	DWORD length = GetEnvironmentVariableA("VIVOX_FORCE_OPEN_MIC", value, sizeof(value));
-	return length > 0 && length < sizeof(value) && value[0] == '1';
-}
 #endif
 
 void write32(void* object, std::size_t offset, std::uint32_t value) {
@@ -1561,7 +1558,9 @@ int issue(void* request, int* count) {
 		// analysis.
 		write32(response, 0x1C, 0);
 		write32(response, 0x20, 0);
-	} else if (STUB_CONNECTOR_CREATE_SUCCESS && STUB_LOGIN_SUCCESS && STUB_GROUP_CREATE_SUCCESS && STUB_SESSION_ADD_SUCCESS && STUB_TRANSMIT_ALL_SUCCESS && subtype == 14) {
+	}
+#if STUB_CONNECTOR_CREATE_SUCCESS && STUB_LOGIN_SUCCESS && STUB_GROUP_CREATE_SUCCESS && STUB_SESSION_ADD_SUCCESS && STUB_TRANSMIT_ALL_SUCCESS
+	else if (subtype == 14) {
 		// vivox-abi-findings.txt: transmit-all's response handler follows
 		// response +0x30 (the original request, intact in this stub) to
 		// request +0x30 for a group lookup, then calls a subhandler that
@@ -1589,6 +1588,7 @@ int issue(void* request, int* count) {
 		write32(response, 0x1C, 0);
 		write32(response, 0x20, 0);
 	}
+#endif
 #if STUB_SYNTHETIC_SUCCESS_RESPONSES
 	else if (subtype == 1 || subtype == 6 || subtype == 8 || subtype == 131) {
 		write32(response, 0x1C, 0);
@@ -1636,19 +1636,18 @@ int issue(void* request, int* count) {
 		// Continue to treat the follow-up event queue as best effort only so the
 		// primary response remains the authoritative success/failure signal.
 	}
-	if (STUB_SESSION_ADD_SUCCESS && STUB_PARTICIPANT_ADDED_SUCCESS && subtype == 8 && status == 0) {
+#if STUB_SESSION_ADD_SUCCESS && STUB_PARTICIPANT_ADDED_SUCCESS
+	if (subtype == 8 && status == 0) {
 		if (!queueParticipantAddedEvent(generation, request)) {
 			// Same best-effort treatment as queueSyntheticContinuationEvents above:
 			// the session-add response itself already succeeded and remains the
 			// authoritative signal even if this follow-up event could not be queued.
 		}
 	}
+#endif
 #if STUB_REAL_AUDIO
 	if (STUB_SESSION_ADD_SUCCESS && subtype == 8 && status == 0) {
 		ensureLogTailThreadStarted();
-		// UT4 sends one stale initial mute sync in open-mic mode.
-		g_ignore_initial_open_mic_sync = forceOpenMicEnabled();
-		if (g_ignore_initial_open_mic_sync) g_audio_bridge.set_muted(false);
 		g_audio_bridge.set_audio_enabled(true);
 	} else if (subtype == 2 || (STUB_LOGIN_SUCCESS && subtype == 4 && status == 0)) {
 		clearParticipantEventTarget();
@@ -1661,11 +1660,8 @@ int issue(void* request, int* count) {
 		// before calling vx_issue_request, writes the normalized mute bool
 		// (0/1) into request +0x38 as a 32-bit value.
 		bool requestedMuted = read32(request, 0x38) != 0;
-		bool ignoredStartupMute = g_ignore_initial_open_mic_sync && requestedMuted;
-		g_ignore_initial_open_mic_sync = false;
-		bool effectiveMuted = ignoredStartupMute ? false : requestedMuted;
-		stubTracef("audio-bridge: mic-mute requested=%d effective=%d openMic=%d ignoredStartup=%d", requestedMuted ? 1 : 0, effectiveMuted ? 1 : 0, forceOpenMicEnabled() ? 1 : 0, ignoredStartupMute ? 1 : 0);
-		g_audio_bridge.set_muted(effectiveMuted);
+		stubTracef("audio-bridge: mic-mute requested=%d", requestedMuted ? 1 : 0);
+		g_audio_bridge.set_muted(requestedMuted);
 	} else if (subtype == 27) {
 		// session_set_participant_mute_for_me: request +0x38 is the plugin-
 		// owned participant identifier string (ownership_test.cpp confirms

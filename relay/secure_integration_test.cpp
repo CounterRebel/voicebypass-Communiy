@@ -108,10 +108,16 @@ void test_authenticated_presence() {
 	friend_ticket.expires_at_unix = unix_time_now() + 60;
 	std::vector<std::uint8_t> requester_bytes;
 	std::vector<std::uint8_t> friend_bytes;
+	secure::Key requester_transport{};
+	secure::Key friend_transport{};
 	ok = ok && issue_ticket(signing_key, requester_ticket, requester_bytes, error) &&
 		issue_ticket(signing_key, friend_ticket, friend_bytes, error) &&
-		requester.connect("127.0.0.1", server.port(), transport_key, error) &&
-		friend_client.connect("127.0.0.1", server.port(), transport_key, error);
+		secure::derive_account_transport_key(signing_key, requester_ticket.account_id, requester_transport, error) &&
+		secure::derive_account_transport_key(signing_key, friend_ticket.account_id, friend_transport, error);
+	requester.bind_account(requester_ticket.account_id);
+	friend_client.bind_account(friend_ticket.account_id);
+	ok = ok && requester.connect("127.0.0.1", server.port(), requester_transport, error) &&
+		friend_client.connect("127.0.0.1", server.port(), friend_transport, error);
 	auto pump = [&] {
 		return server.tick(1, error) && requester.tick(1, error) && friend_client.tick(1, error);
 	};
